@@ -13,7 +13,7 @@ use crate::luma::{BackdropReading, BackdropTracker};
 use crate::metrics::{GlassMetrics, MetricsCollector, WindowStatus};
 use crate::monitor::{MonitorTracker, query_window_monitor};
 use crate::power::{PowerPolicy, PowerSource, query_power_source};
-use crate::recovery::{RecoveryBackoff, is_device_lost};
+use crate::recovery::{RecoveryBackoff, detect_sleep_resume, is_recoverable_error};
 use crate::renderer::{GlassOptions, GlassRenderer};
 use crate::transition::LookTransition;
 use crate::types::{CaptureConfig, CaptureMode, Hwnd};
@@ -195,6 +195,7 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
 
     loop {
         let sleep_dur = compute_worker_sleep(&windows, look_transition.is_active(), policy, power);
+        let loop_started = Instant::now();
         match rx.recv_timeout(sleep_dur) {
             Ok(cmd) => {
                 if !handle_cmd(
@@ -222,6 +223,19 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+
+        if detect_sleep_resume(loop_started.elapsed(), sleep_dur) {
+            log::info!(
+                "vitrum detected sleep/suspend wake gap; scheduling capture & dcomp re-attach"
+            );
+            for win in windows.values_mut() {
+                win.renderer = None;
+                win.recovery.reset();
+                win.next_recovery_at = Some(Instant::now());
+                win.last_pacing = None;
+                win.status = WindowStatus::Recovering;
+            }
         }
 
         let dt = last_step.elapsed().as_secs_f32();
@@ -276,13 +290,9 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                         win.last_pacing = None;
                     }
                     Err(_) => {
-                        if let Some(delay) = win.recovery.next_delay() {
-                            win.next_recovery_at = Some(Instant::now() + delay);
-                            win.status = WindowStatus::Recovering;
-                        } else {
-                            win.status = WindowStatus::Fallback;
-                            destroyed.push(hwnd);
-                        }
+                        let delay = win.recovery.next_delay_capped(Duration::from_secs(3));
+                        win.next_recovery_at = Some(Instant::now() + delay);
+                        win.status = WindowStatus::Recovering;
                         continue;
                     }
                 }
@@ -304,17 +314,28 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                         win.status = WindowStatus::Running;
                     }
                     Err(_) => {
-                        if let Some(delay) = win.recovery.next_delay() {
-                            win.next_recovery_at = Some(Instant::now() + delay);
-                            win.status = WindowStatus::Recovering;
-                        } else {
-                            win.status = WindowStatus::Fallback;
-                            win.next_recovery_at = None;
-                            destroyed.push(hwnd);
-                        }
+                        let delay = win.recovery.next_delay_capped(Duration::from_secs(3));
+                        win.next_recovery_at = Some(Instant::now() + delay);
+                        win.status = WindowStatus::Recovering;
                         continue;
                     }
                 }
+            }
+
+            if win
+                .renderer
+                .as_ref()
+                .is_some_and(GlassRenderer::is_capture_closed)
+            {
+                log::info!(
+                    "vitrum capture item closed for {hwnd:?}; scheduling immediate re-attach"
+                );
+                win.renderer = None;
+                win.recovery.reset();
+                win.next_recovery_at = Some(Instant::now());
+                win.last_pacing = None;
+                win.status = WindowStatus::Recovering;
+                continue;
             }
 
             if win.renderer.is_none() {
@@ -389,17 +410,11 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                 }
                 Err(err) => {
                     log::warn!("vitrum render_frame error for {hwnd:?}: {err}");
-                    if is_device_lost(&err) {
-                        if let Some(delay) = win.recovery.next_delay() {
-                            win.next_recovery_at = Some(Instant::now() + delay);
-                            win.status = WindowStatus::Recovering;
-                        } else {
-                            win.status = WindowStatus::Fallback;
-                            destroyed.push(hwnd);
-                        }
-                    } else {
-                        win.status = WindowStatus::Recovering;
-                    }
+                    win.renderer = None;
+                    win.last_pacing = None;
+                    let delay = win.recovery.next_delay_capped(Duration::from_secs(3));
+                    win.next_recovery_at = Some(Instant::now() + delay);
+                    win.status = WindowStatus::Recovering;
                 }
             }
         }
@@ -453,7 +468,28 @@ fn handle_cmd(
                 }
                 Err(err) => {
                     log::warn!("vitrum attach failed for {hwnd:?}: {err}");
-                    if let Ok(mut snap) = shared.write() {
+                    if is_recoverable_error(&err)
+                        && inspect_window_visibility(hwnd)
+                            != crate::visibility::WindowVisibility::Destroyed
+                    {
+                        let mut recovery = RecoveryBackoff::default();
+                        let delay = recovery.next_delay_capped(Duration::from_secs(3));
+                        windows.insert(
+                            hwnd,
+                            ManagedWindow {
+                                renderer: None,
+                                options,
+                                tracker: BackdropTracker::default(),
+                                monitor: MonitorTracker::new(query_window_monitor(hwnd)),
+                                recovery,
+                                next_recovery_at: Some(Instant::now() + delay),
+                                status: WindowStatus::Recovering,
+                                last_render: Instant::now() - Duration::from_secs(1),
+                                frame_counter: 0,
+                                last_pacing: None,
+                            },
+                        );
+                    } else if let Ok(mut snap) = shared.write() {
                         snap.statuses.insert(hwnd, WindowStatus::Fallback);
                     }
                 }

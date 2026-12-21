@@ -78,8 +78,8 @@ impl GlassRenderer {
         if !capture_config.excluded_windows.contains(&hwnd) {
             capture_config.excluded_windows.push(hwnd);
         }
-        let capture = MonitorCapture::start_for_window(Some(hwnd), capture_config)?;
         let win_rect = query_client_screen_rect(hwnd)?;
+        let capture = MonitorCapture::start_for_window(Some(hwnd), capture_config)?;
         let device = capture.device();
         let dcomp = DirectCompPresenter::new(device, hwnd, win_rect.width(), win_rect.height())?;
         let gpu_timer = GpuTimer::new(device)?;
@@ -164,6 +164,12 @@ impl GlassRenderer {
     #[must_use]
     pub fn is_animating(&self) -> bool {
         self.lenses.is_animating()
+    }
+
+    /// Returns `true` if the underlying WGC capture item was closed by a display power-off or sleep event.
+    #[must_use]
+    pub fn is_capture_closed(&self) -> bool {
+        self.capture.is_closed()
     }
 
     /// Requests a minimum WGC capture interval (`IGraphicsCaptureSession5`).
