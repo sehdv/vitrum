@@ -113,7 +113,9 @@ pub use power::{PowerPolicy, PowerSource, query_power_source};
 pub use presenter::{BlurBackdrop, window_uv_rect};
 pub use preset_registry::PresetRegistry;
 pub use quality::{QualityTier, scaled_blur_dimensions};
-pub use recovery::{RecoveryBackoff, is_device_lost};
+pub use recovery::{
+    RecoveryBackoff, SLEEP_RESUME_GAP, detect_sleep_resume, is_device_lost, is_recoverable_error,
+};
 pub use renderer::{GlassOptions, GlassRenderer};
 pub use shape::{CornerStyle, DropShadow, GlassShape, ResolvedShape, sdf_rounded_box};
 pub use snapshot::{encode_bgra_as_bmp, save_bgra_as_bmp};

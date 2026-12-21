@@ -1,8 +1,11 @@
 //! Windows Graphics Capture (WGC) monitor capture with per-session window exclusion.
 
 use std::ffi::c_void;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureDirtyRegionMode,
     GraphicsCaptureItem, GraphicsCaptureSession,
@@ -21,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
 };
 use windows_collections::{IIterable, IVectorView};
-use windows_core::{HRESULT, IUnknown, IUnknown_Vtbl, Interface, interface};
+use windows_core::{HRESULT, IInspectable, IUnknown, IUnknown_Vtbl, Interface, interface};
 
 use crate::d3d::D3dContext;
 use crate::types::{
@@ -146,6 +149,8 @@ pub struct MonitorCapture {
     monitor_rect: ScreenRect,
     mode: CaptureMode,
     _affinity_guard: AffinityGuard,
+    item_closed: Arc<AtomicBool>,
+    closed_token: Option<i64>,
 }
 
 impl MonitorCapture {
@@ -224,6 +229,15 @@ impl MonitorCapture {
             config.allow_affinity_fallback,
         )?;
 
+        let item_closed = Arc::new(AtomicBool::new(false));
+        let closed_flag = Arc::clone(&item_closed);
+        let closed_handler =
+            TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(move |_, _| {
+                closed_flag.store(true, Ordering::Release);
+                Ok(())
+            });
+        let closed_token = item.Closed(&closed_handler).ok();
+
         let capture = Self {
             d3d,
             frame_pool,
@@ -232,6 +246,8 @@ impl MonitorCapture {
             monitor_rect,
             mode,
             _affinity_guard: affinity_guard,
+            item_closed,
+            closed_token,
         };
 
         capture
@@ -246,6 +262,12 @@ impl MonitorCapture {
     #[must_use]
     pub fn mode(&self) -> CaptureMode {
         self.mode
+    }
+
+    /// Returns `true` if the OS raised `GraphicsCaptureItem::Closed` (e.g., monitor power-off or sleep).
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.item_closed.load(Ordering::Acquire)
     }
 
     /// Returns the window handles currently registered in `IDisplayGraphicsCaptureSession`,
@@ -378,6 +400,9 @@ impl MonitorCapture {
 
 impl Drop for MonitorCapture {
     fn drop(&mut self) {
+        if let Some(token) = self.closed_token.take() {
+            let _ = self._item.RemoveClosed(token);
+        }
         let _ = self.session.Close();
         let _ = self.frame_pool.Close();
     }
