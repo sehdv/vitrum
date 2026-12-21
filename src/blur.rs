@@ -9,6 +9,7 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 
+use crate::hlsl_sources::KAWASE_HLSL;
 use crate::shader::{
     FULLSCREEN_VS_HLSL, create_constant_buffer, create_linear_clamp_sampler, create_pixel_shader,
     create_vertex_shader, update_constant_buffer,
@@ -17,56 +18,6 @@ use crate::types::CaptureError;
 
 /// Maximum number of downsample/upsample pyramid levels (1/2 .. 1/32).
 pub const MAX_BLUR_LEVELS: usize = 5;
-
-const KAWASE_HLSL: &str = r#"
-cbuffer BlurParams : register(b0) {
-    float4 uv_rect;    // xy = min uv, zw = uv size
-    float2 texel_size; // 1.0 / src_w, 1.0 / src_h
-    float  offset;
-    float  _pad;
-};
-
-Texture2D    src_tex : register(t0);
-SamplerState lin_smp : register(s0);
-
-struct PsIn {
-    float4 pos : SV_Position;
-    float2 uv  : TEXCOORD0;
-};
-
-float2 map_uv(float2 uv) {
-    return uv_rect.xy + uv * uv_rect.zw;
-}
-
-float4 ps_down(PsIn i) : SV_Target {
-    float2 uv = map_uv(i.uv);
-    float2 hp = texel_size * (0.5 + offset);
-    float2 lo = uv_rect.xy + texel_size * 0.5;
-    float2 hi = uv_rect.xy + uv_rect.zw - texel_size * 0.5;
-
-    float4 sum = src_tex.Sample(lin_smp, clamp(uv, lo, hi)) * 4.0;
-    sum += src_tex.Sample(lin_smp, clamp(uv + float2(-hp.x, -hp.y), lo, hi));
-    sum += src_tex.Sample(lin_smp, clamp(uv + float2( hp.x, -hp.y), lo, hi));
-    sum += src_tex.Sample(lin_smp, clamp(uv + float2(-hp.x,  hp.y), lo, hi));
-    sum += src_tex.Sample(lin_smp, clamp(uv + float2( hp.x,  hp.y), lo, hi));
-    return sum * 0.125;
-}
-
-float4 ps_up(PsIn i) : SV_Target {
-    float2 uv = i.uv;
-    float2 hp = texel_size * (0.5 + offset);
-
-    float4 sum = src_tex.Sample(lin_smp, uv + float2(-hp.x * 2.0, 0.0));
-    sum += src_tex.Sample(lin_smp, uv + float2(-hp.x,  hp.y)) * 2.0;
-    sum += src_tex.Sample(lin_smp, uv + float2( 0.0,   hp.y * 2.0));
-    sum += src_tex.Sample(lin_smp, uv + float2( hp.x,  hp.y)) * 2.0;
-    sum += src_tex.Sample(lin_smp, uv + float2( hp.x * 2.0, 0.0));
-    sum += src_tex.Sample(lin_smp, uv + float2( hp.x, -hp.y)) * 2.0;
-    sum += src_tex.Sample(lin_smp, uv + float2( 0.0,  -hp.y * 2.0));
-    sum += src_tex.Sample(lin_smp, uv + float2(-hp.x, -hp.y)) * 2.0;
-    return sum / 12.0;
-}
-"#;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
