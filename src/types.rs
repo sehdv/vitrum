@@ -80,15 +80,21 @@ impl ScreenRect {
     /// Width in pixels (clamped to >= 0).
     #[must_use]
     pub const fn width(self) -> u32 {
-        let w = self.right.saturating_sub(self.left);
-        if w > 0 { w as u32 } else { 0 }
+        if self.right > self.left {
+            self.right.abs_diff(self.left)
+        } else {
+            0
+        }
     }
 
     /// Height in pixels (clamped to >= 0).
     #[must_use]
     pub const fn height(self) -> u32 {
-        let h = self.bottom.saturating_sub(self.top);
-        if h > 0 { h as u32 } else { 0 }
+        if self.bottom > self.top {
+            self.bottom.abs_diff(self.top)
+        } else {
+            0
+        }
     }
 }
 

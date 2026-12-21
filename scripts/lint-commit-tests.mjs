@@ -4,7 +4,9 @@ import { pathToFileURL } from 'node:url';
 
 function isProdSource(file) {
   const norm = file.replaceAll('\\', '/');
-  if (norm.startsWith('crates/') && norm.includes('/src/')) return true;
+  if (norm.startsWith('src/') || (norm.startsWith('crates/') && norm.includes('/src/'))) {
+    return true;
+  }
   if (norm.startsWith('scripts/') && norm.endsWith('.mjs') && !norm.startsWith('scripts/test/')) {
     return true;
   }
@@ -14,6 +16,7 @@ function isProdSource(file) {
 function isTestFile(file) {
   const norm = file.replaceAll('\\', '/');
   return (
+    norm.startsWith('tests/') ||
     norm.includes('/tests/') ||
     norm.startsWith('scripts/test/') ||
     norm.startsWith('tear/') ||

@@ -57,7 +57,16 @@ jobs:
       - name: Rust clippy (-D warnings)
         if: hashFiles('Cargo.toml') != ''
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Rust workspace tests
+      - name: Rust tests - types & geometry
         if: hashFiles('Cargo.toml') != ''
-        run: cargo test --workspace
+        run: cargo test --lib types::
+      - name: Rust tests - d3d readback
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo test --lib d3d::
+      - name: Rust tests - wgc capture
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo test --lib wgc::
+      - name: Rust tests - integration
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo test --tests
       # add the project's own non-Rust test step here

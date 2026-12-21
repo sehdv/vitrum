@@ -172,7 +172,10 @@ fn copy_mapped_rows(
     let total_bytes = row_bytes
         .checked_mul(height)
         .ok_or(CaptureError::Unsupported("staging buffer size overflow"))?;
-    if base.is_null() || row_pitch < row_bytes {
+    let max_span = row_pitch
+        .checked_mul(height)
+        .ok_or(CaptureError::Unsupported("staging pitch * height overflow"))?;
+    if base.is_null() || row_pitch < row_bytes || max_span > isize::MAX as usize {
         return Err(CaptureError::Unsupported("invalid mapped staging pitch"));
     }
 

@@ -33,3 +33,10 @@ fn screen_rect_width_and_height_preserve_full_u32_span_across_zero() {
     assert_eq!(normal.width(), 1920);
     assert_eq!(normal.height(), 1080);
 }
+
+#[test]
+fn screen_rect_zero_span_returns_zero() {
+    let empty = ScreenRect::from_xywh(42, -17, 0, 0);
+    assert_eq!(empty.width(), 0);
+    assert_eq!(empty.height(), 0);
+}
