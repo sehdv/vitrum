@@ -4,6 +4,7 @@
 //! emitting [`crate::LensSpec`] and [`crate::GlassShape`] descriptors directly for `vitrum`'s
 //! GPU glass shader.
 
+pub mod badge;
 pub mod button;
 pub mod card;
 pub mod dock;
@@ -15,7 +16,9 @@ pub mod slider;
 pub mod switch;
 pub mod tabs;
 pub mod toast;
+pub mod tooltip;
 
+pub use badge::GlassBadge;
 pub use button::GlassButton;
 pub use card::{CardElevation, GlassCard};
 pub use dock::GlassDock;
@@ -27,6 +30,7 @@ pub use slider::GlassSlider;
 pub use switch::GlassSwitch;
 pub use tabs::GlassSegmentedTabs;
 pub use toast::{GlassToast, ToastState};
+pub use tooltip::GlassTooltip;
 
 use crate::shape::sdf_rounded_box;
 
