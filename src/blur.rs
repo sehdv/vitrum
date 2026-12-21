@@ -212,7 +212,7 @@ impl BlurPyramid {
     ) -> Result<(&ID3D11ShaderResourceView, &ID3D11Texture2D, (u32, u32)), CaptureError> {
         self.ensure_levels(device, target_size.0, target_size.1)?;
         let depth = passes.clamp(1, self.levels.len());
-        let offset = offset.clamp(0.0, 4.0);
+        let offset = sanitize_blur_offset(offset);
 
         // SAFETY: Setting pipeline shaders, sampler, cbuffer, and triangle-list topology.
         unsafe {
@@ -260,6 +260,14 @@ impl BlurPyramid {
     }
 }
 
+fn sanitize_blur_offset(offset: f32) -> f32 {
+    if offset.is_finite() {
+        offset.clamp(0.0, 4.0)
+    } else {
+        0.0
+    }
+}
+
 fn draw_pass(
     context: &ID3D11DeviceContext,
     ps: &ID3D11PixelShader,
@@ -293,6 +301,16 @@ mod tests {
     use crate::d3d::D3dContext;
     use crate::types::TextureRegion;
     use windows::Win32::Graphics::Direct3D11::D3D11_SUBRESOURCE_DATA;
+
+    #[test]
+    fn sanitize_blur_offset_maps_non_finite_to_zero_and_clamps_range() {
+        assert_eq!(sanitize_blur_offset(f32::NAN), 0.0);
+        assert_eq!(sanitize_blur_offset(f32::INFINITY), 0.0);
+        assert_eq!(sanitize_blur_offset(f32::NEG_INFINITY), 0.0);
+        assert_eq!(sanitize_blur_offset(-2.0), 0.0);
+        assert_eq!(sanitize_blur_offset(1.5), 1.5);
+        assert_eq!(sanitize_blur_offset(9.0), 4.0);
+    }
 
     #[test]
     fn compute_mip_dimensions_halves_and_clamps_to_one() {
