@@ -1,10 +1,44 @@
 //! `vitrum`: real-time liquid and frosted glass backdrop engine for Windows.
 //!
-//! Milestone 1 provides monitor capture with per-session window exclusion
-//! (`IDisplayGraphicsCaptureSession` on Windows 11 24H2+, with `WDA_EXCLUDEFROMCAPTURE`
-//! fallback) and BGRA8 region readback.
+//! Combines Windows Graphics Capture (`WGC`) with per-window exclusion, D3D11 Kawase
+//! dual-pass blur, physically-based Schlick Fresnel + Beer-Lambert shader optics,
+//! waitable DirectComposition presentation, and Windows-native theme/HDR helpers.
+//!
+//! ## Quick Examples
+//!
+//! Configure a glass look preset, compute PBR optical reflection, and deduplicate
+//! shared capture sessions across windows on the same monitor:
+//!
+//! ```
+//! use vitrum::{
+//!     CapturePoolRegistry, GlassOptions, GlassPreset, Hwnd, LookParams, PresetRegistry,
+//!     QualityTier, aces_tonemap_rgb, fresnel_schlick, ior_to_f0,
+//! };
+//!
+//! let mut presets = PresetRegistry::with_builtins();
+//! let vision = presets.get("vision_glass").unwrap();
+//! assert_eq!(presets.names().len(), 10);
+//!
+//! let options = GlassOptions {
+//!     look: vision,
+//!     quality: QualityTier::Balanced,
+//!     ..GlassOptions::default()
+//! };
+//! assert_eq!(options.look, LookParams::from_preset(GlassPreset::VisionGlass));
+//!
+//! let f0 = ior_to_f0(1.52);
+//! assert!(fresnel_schlick(0.1, f0) > fresnel_schlick(1.0, f0));
+//!
+//! let tone_mapped = aces_tonemap_rgb([2.5, 1.2, 0.4], 1000.0);
+//! assert!(tone_mapped.iter().all(|c| c.is_finite() && (0.0..=1.0).contains(c)));
+//!
+//! let mut pool = CapturePoolRegistry::new();
+//! let hwnd = Hwnd(0x1234);
+//! assert!(pool.register_window(1, hwnd));
+//! ```
 
 mod blur;
+mod capture_pool;
 mod color;
 pub mod components;
 mod config;
@@ -17,6 +51,7 @@ mod engine;
 mod frame_bounds;
 mod glass_shader;
 mod gpu_timer;
+mod hdr;
 mod hit_region;
 mod hlsl_sources;
 mod interop;
@@ -38,14 +73,17 @@ mod shader;
 mod shape;
 mod snapshot;
 mod spring;
+mod system_prefs;
 mod theme;
 mod transition;
 mod types;
 mod vibrancy;
 mod visibility;
 mod wgc;
+mod win_chrome;
 
 pub use blur::{MAX_BLUR_LEVELS, compute_mip_dimensions};
+pub use capture_pool::{CapturePoolRegistry, SharedCaptureKey};
 pub use color::{Oklab, mix_srgb_oklab, oklab_to_srgb, srgb_to_oklab};
 pub use config::{format_look_config, parse_look_config};
 pub use contrast::{AdaptivePalette, adaptive_palette, relative_luminance, wcag_contrast_ratio};
@@ -55,6 +93,10 @@ pub use easing::{Easing, Tween};
 pub use engine::GlassEngine;
 pub use frame_bounds::{visible_frame_inset, visible_window_bounds};
 pub use glass_shader::GlassConstants;
+pub use hdr::{
+    DisplayColorInfo, SDR_WHITE_NITS, aces_tonemap_rgb, query_monitor_hdr_info,
+    reinhard_tonemap_rgb,
+};
 pub use hit_region::{HitRegion, HitRegionMap};
 pub use interop::HasRawHwnd;
 pub use keybind::{KeyCode, Modifiers, Shortcut, ShortcutRegistry};
@@ -74,6 +116,9 @@ pub use renderer::{GlassOptions, GlassRenderer};
 pub use shape::{CornerStyle, DropShadow, GlassShape, ResolvedShape, sdf_rounded_box};
 pub use snapshot::{encode_bgra_as_bmp, save_bgra_as_bmp};
 pub use spring::{Spring1D, SpringRect};
+pub use system_prefs::{
+    SystemGlassPrefs, decode_argb_colorization, effective_look_for_prefs, query_system_glass_prefs,
+};
 pub use theme::GlassTheme;
 pub use transition::LookTransition;
 pub use types::{
@@ -83,3 +128,6 @@ pub use types::{
 pub use vibrancy::apply_vibrancy;
 pub use visibility::{WindowVisibility, inspect_window_visibility, rect_fully_covers};
 pub use wgc::{CapturedFrame, MonitorCapture};
+pub use win_chrome::{
+    WindowCornerPref, set_immersive_dark_mode, set_window_border_none, set_window_corner_preference,
+};

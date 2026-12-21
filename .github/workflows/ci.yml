@@ -117,6 +117,12 @@ jobs:
       - name: Rust tests - frame bounds, quality, gpu timer, optics
         if: hashFiles('Cargo.toml') != ''
         run: "cargo test --lib frame_bounds:: && cargo test --lib quality:: && cargo test --lib gpu_timer:: && cargo test --lib optics::"
+      - name: Rust tests - windows native, hdr, chrome, capture pool
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib system_prefs:: && cargo test --lib hdr:: && cargo test --lib win_chrome:: && cargo test --lib capture_pool::"
+      - name: Rust doc tests
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo test --doc
       - name: Rust tests - directcomposition
         if: hashFiles('Cargo.toml') != ''
         run: "cargo test --lib dcomp::"
