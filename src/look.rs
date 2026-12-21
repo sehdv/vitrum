@@ -1,0 +1,301 @@
+//! Optical look parameters, tone modes, and curated glass presets.
+
+/// Surface tone determining how tint and specular highlights adapt to the backdrop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToneMode {
+    /// Deep dark-tinted glass suitable for dark UI surfaces.
+    #[default]
+    Dark,
+    /// Bright, airy light-tinted glass (avoids opaque white washout).
+    Light,
+    /// Automatically blends between Dark and Light based on live backdrop luminance.
+    Auto,
+}
+
+/// Curated glass presets covering crisp liquid refraction through creamy frosted surfaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GlassPreset {
+    /// Crisp Apple-inspired liquid glass with clear center and refractive rim.
+    #[default]
+    Liquid,
+    /// Creamy, diffused frosted glass with gentle rim refraction and micro-grain.
+    Frosted,
+    /// Ultra-transparent crystal glass with subtle edge sheen.
+    Crystal,
+    /// Deep dark obsidian glass for high-contrast terminals and editors.
+    Obsidian,
+    /// Balanced Windows-11-style translucent acrylic look.
+    Acrylic,
+    /// Soft light frosted glass tuned for readable dark text in Light Mode.
+    LightFrost,
+}
+
+/// User-facing optical parameters controlling the glass shader.
+///
+/// All scalar intensities are normalized to `0.0..=1.0` unless noted otherwise;
+/// non-finite values (`NaN`, `±Inf`) are sanitized before GPU upload.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LookParams {
+    /// Diffusion / frost amount (`0.0` = sharp liquid, `1.0` = heavy creamy frost).
+    pub frost: f32,
+    /// Tint strength (`0.0` = clear, `1.0` = strong tone tint).
+    pub tint: f32,
+    /// Rim refraction intensity (`0.0` = flat, `1.0` = strong Snell bending).
+    pub refraction: f32,
+    /// RGB chromatic dispersion along the refracted bevel (`0.0..=1.0`).
+    pub dispersion: f32,
+    /// Color saturation multiplier (`0.0` = grayscale, `1.0` = neutral, `2.0` = vivid).
+    pub saturation: f32,
+    /// Rim specular highlight intensity (`0.0..=1.0`).
+    pub rim_light: f32,
+    /// Subtle frosted micro-grain noise (`0.0..=1.0`, ideal around `0.03..=0.08` for frost).
+    pub grain: f32,
+    /// Optional RGB tint color override in linear-ish `0.0..=1.0` space.
+    /// When `None`, derived smoothly from [`Self::tone`].
+    pub tint_color: Option<[f32; 3]>,
+    /// Dark, Light, or Auto backdrop-adaptive tone.
+    pub tone: ToneMode,
+}
+
+impl Default for LookParams {
+    fn default() -> Self {
+        Self::from_preset(GlassPreset::Liquid)
+    }
+}
+
+impl LookParams {
+    /// Returns tuned parameters for a curated [`GlassPreset`].
+    #[must_use]
+    pub const fn from_preset(preset: GlassPreset) -> Self {
+        match preset {
+            GlassPreset::Liquid => Self {
+                frost: 0.14,
+                tint: 0.22,
+                refraction: 0.72,
+                dispersion: 0.42,
+                saturation: 1.28,
+                rim_light: 0.65,
+                grain: 0.0,
+                tint_color: None,
+                tone: ToneMode::Dark,
+            },
+            GlassPreset::Frosted => Self {
+                frost: 0.72,
+                tint: 0.32,
+                refraction: 0.38,
+                dispersion: 0.18,
+                saturation: 1.18,
+                rim_light: 0.48,
+                grain: 0.04,
+                tint_color: None,
+                tone: ToneMode::Dark,
+            },
+            GlassPreset::Crystal => Self {
+                frost: 0.04,
+                tint: 0.08,
+                refraction: 0.85,
+                dispersion: 0.55,
+                saturation: 1.15,
+                rim_light: 0.78,
+                grain: 0.0,
+                tint_color: None,
+                tone: ToneMode::Auto,
+            },
+            GlassPreset::Obsidian => Self {
+                frost: 0.55,
+                tint: 0.62,
+                refraction: 0.30,
+                dispersion: 0.12,
+                saturation: 1.08,
+                rim_light: 0.36,
+                grain: 0.03,
+                tint_color: Some([0.04, 0.05, 0.07]),
+                tone: ToneMode::Dark,
+            },
+            GlassPreset::Acrylic => Self {
+                frost: 0.82,
+                tint: 0.44,
+                refraction: 0.12,
+                dispersion: 0.04,
+                saturation: 1.12,
+                rim_light: 0.28,
+                grain: 0.05,
+                tint_color: None,
+                tone: ToneMode::Dark,
+            },
+            GlassPreset::LightFrost => Self {
+                frost: 0.68,
+                tint: 0.34,
+                refraction: 0.42,
+                dispersion: 0.22,
+                saturation: 1.20,
+                rim_light: 0.55,
+                grain: 0.03,
+                tint_color: None,
+                tone: ToneMode::Light,
+            },
+        }
+    }
+
+    /// Sanitizes all fields and resolves tone-adaptive tint color & Dual-Kawase blur parameters
+    /// given the current backdrop luminance (`0.0..=1.0`).
+    #[must_use]
+    pub fn resolve(self, backdrop_luma: f32) -> ResolvedLook {
+        let frost = clamp_finite(self.frost, 0.0, 1.0, 0.0);
+        let tint = clamp_finite(self.tint, 0.0, 1.0, 0.0);
+        let refraction = clamp_finite(self.refraction, 0.0, 1.0, 0.0);
+        let dispersion = clamp_finite(self.dispersion, 0.0, 1.0, 0.0);
+        let saturation = clamp_finite(self.saturation, 0.0, 2.0, 1.0);
+        let rim_light = clamp_finite(self.rim_light, 0.0, 1.0, 0.0);
+        let grain = clamp_finite(self.grain, 0.0, 0.25, 0.0);
+        let luma = clamp_finite(backdrop_luma, 0.0, 1.0, 0.5);
+
+        let light_weight = match self.tone {
+            ToneMode::Dark => 0.0,
+            ToneMode::Light => 1.0,
+            ToneMode::Auto => ((luma - 0.35) / 0.30).clamp(0.0, 1.0),
+        };
+
+        // Balanced tint curves: dark mode uses deep slate-charcoal; light mode uses cool-white
+        // capped at a translucent veil (max ~0.48 alpha) so underlying colors stay vibrant.
+        let tint_rgb = match self.tint_color {
+            Some([r, g, b]) => [
+                clamp_finite(r, 0.0, 1.0, 0.5),
+                clamp_finite(g, 0.0, 1.0, 0.5),
+                clamp_finite(b, 0.0, 1.0, 0.5),
+            ],
+            None => {
+                let dark = [0.06_f32, 0.07, 0.09];
+                let light = [0.95_f32, 0.96, 0.98];
+                [
+                    lerp(dark[0], light[0], light_weight),
+                    lerp(dark[1], light[1], light_weight),
+                    lerp(dark[2], light[2], light_weight),
+                ]
+            }
+        };
+
+        let max_tint_alpha = lerp(0.68, 0.48, light_weight);
+        let tint_alpha = tint * max_tint_alpha;
+
+        // Adaptive Dual-Kawase passes: 0 passes when crystal clear, scaling smoothly up to 5.
+        let blur_passes = if frost <= 0.01 {
+            0
+        } else {
+            ((frost * 4.5).ceil() as usize).clamp(1, crate::blur::MAX_BLUR_LEVELS)
+        };
+        let blur_offset = 0.5 + frost * 2.0;
+
+        ResolvedLook {
+            frost,
+            tint_rgb,
+            tint_alpha,
+            refraction,
+            dispersion,
+            saturation,
+            rim_light,
+            grain,
+            light_weight,
+            blur_passes,
+            blur_offset,
+        }
+    }
+}
+
+/// Sanitized, GPU-ready optical parameters produced by [`LookParams::resolve`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResolvedLook {
+    pub frost: f32,
+    pub tint_rgb: [f32; 3],
+    pub tint_alpha: f32,
+    pub refraction: f32,
+    pub dispersion: f32,
+    pub saturation: f32,
+    pub rim_light: f32,
+    pub grain: f32,
+    pub light_weight: f32,
+    pub blur_passes: usize,
+    pub blur_offset: f32,
+}
+
+#[inline]
+fn clamp_finite(v: f32, min: f32, max: f32, fallback: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(min, max)
+    } else {
+        fallback
+    }
+}
+
+#[inline]
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_resolve_to_valid_finite_ranges() {
+        for preset in [
+            GlassPreset::Liquid,
+            GlassPreset::Frosted,
+            GlassPreset::Crystal,
+            GlassPreset::Obsidian,
+            GlassPreset::Acrylic,
+            GlassPreset::LightFrost,
+        ] {
+            let r = LookParams::from_preset(preset).resolve(0.5);
+            assert!((0.0..=1.0).contains(&r.frost));
+            assert!((0.0..=0.70).contains(&r.tint_alpha));
+            assert!((0.0..=2.0).contains(&r.saturation));
+            assert!(r.blur_passes <= crate::blur::MAX_BLUR_LEVELS);
+            assert!(r.blur_offset.is_finite());
+        }
+    }
+
+    #[test]
+    fn light_mode_caps_tint_alpha_to_prevent_white_washout() {
+        let mut p = LookParams::from_preset(GlassPreset::LightFrost);
+        p.tint = 1.0;
+        let light = p.resolve(0.8);
+        assert!(
+            light.tint_alpha <= 0.49,
+            "light mode tint alpha should stay translucent, got {}",
+            light.tint_alpha
+        );
+        assert!(light.tint_rgb[0] > 0.9);
+    }
+
+    #[test]
+    fn auto_tone_adapts_smoothly_to_backdrop_luma() {
+        let mut p = LookParams::from_preset(GlassPreset::Liquid);
+        p.tone = ToneMode::Auto;
+        let on_dark = p.resolve(0.1);
+        let on_light = p.resolve(0.9);
+        assert_eq!(on_dark.light_weight, 0.0);
+        assert_eq!(on_light.light_weight, 1.0);
+        assert!(on_light.tint_rgb[0] > on_dark.tint_rgb[0]);
+    }
+
+    #[test]
+    fn non_finite_inputs_are_sanitized_safely() {
+        let p = LookParams {
+            frost: f32::NAN,
+            tint: f32::INFINITY,
+            refraction: f32::NEG_INFINITY,
+            dispersion: f32::NAN,
+            saturation: f32::NAN,
+            rim_light: f32::INFINITY,
+            grain: f32::NAN,
+            tint_color: Some([f32::NAN, 2.0, -1.0]),
+            tone: ToneMode::Auto,
+        };
+        let r = p.resolve(f32::NAN);
+        assert_eq!(r.frost, 0.0);
+        assert_eq!(r.blur_passes, 0);
+        assert_eq!(r.saturation, 1.0);
+        assert_eq!(r.tint_rgb, [0.5, 1.0, 0.0]);
+    }
+}
