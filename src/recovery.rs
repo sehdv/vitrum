@@ -2,9 +2,18 @@
 
 use std::time::Duration;
 
-use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED,
+    DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR, DXGI_ERROR_SESSION_DISCONNECTED,
+};
+use windows_core::HRESULT;
 
 use crate::types::CaptureError;
+
+const RO_E_CLOSED_HR: HRESULT = HRESULT(0x8000_0013_u32 as i32);
+
+/// Minimum unexpected time jump beyond the scheduled worker sleep that indicates system sleep/hibernation.
+pub const SLEEP_RESUME_GAP: Duration = Duration::from_secs(5);
 
 /// Returns `true` if `err` indicates a recoverable DXGI GPU device removal or reset.
 #[must_use]
@@ -16,6 +25,33 @@ pub fn is_device_lost(err: &CaptureError) -> bool {
         }
         CaptureError::Unsupported(_) | CaptureError::EmptyRegion | CaptureError::Timeout => false,
     }
+}
+
+/// Returns `true` if `err` is recoverable by tearing down and recreating the D3D/WGC/DComp session
+/// (covers GPU reset/removal, display sleep/session disconnect, access lost, WinRT closed, and timeouts).
+#[must_use]
+pub fn is_recoverable_error(err: &CaptureError) -> bool {
+    match err {
+        CaptureError::Windows { source, .. } => {
+            let code = source.code();
+            code == DXGI_ERROR_DEVICE_REMOVED
+                || code == DXGI_ERROR_DEVICE_RESET
+                || code == DXGI_ERROR_DEVICE_HUNG
+                || code == DXGI_ERROR_DRIVER_INTERNAL_ERROR
+                || code == DXGI_ERROR_ACCESS_LOST
+                || code == DXGI_ERROR_SESSION_DISCONNECTED
+                || code == RO_E_CLOSED_HR
+        }
+        CaptureError::Timeout => true,
+        CaptureError::Unsupported(_) | CaptureError::EmptyRegion => false,
+    }
+}
+
+/// Returns `true` when wall-clock time across a worker loop iteration jumped by at least
+/// [`SLEEP_RESUME_GAP`] past `expected_sleep`, indicating OS sleep/hibernate or display suspend.
+#[must_use]
+pub fn detect_sleep_resume(loop_elapsed: Duration, expected_sleep: Duration) -> bool {
+    loop_elapsed >= expected_sleep.saturating_add(SLEEP_RESUME_GAP)
 }
 
 /// Bounded exponential backoff tracker for GPU device-lost recovery.
@@ -49,6 +85,14 @@ impl RecoveryBackoff {
         let shift = self.attempts.min(5);
         self.attempts += 1;
         Some(Duration::from_millis(100u64 << shift))
+    }
+
+    /// Records a failure and returns the delay before the next retry, escalating up to `max_delay`
+    /// without ever permanently giving up on a live window (suitable for sleep/display-off recovery).
+    pub fn next_delay_capped(&mut self, max_delay: Duration) -> Duration {
+        let shift = self.attempts.min(5);
+        self.attempts = self.attempts.saturating_add(1);
+        Duration::from_millis(100u64 << shift).min(max_delay.max(Duration::from_millis(100)))
     }
 
     /// Resets the retry counter after a successful render.
@@ -92,5 +136,36 @@ mod tests {
         b.reset();
         assert_eq!(b.attempts(), 0);
         assert_eq!(b.next_delay(), Some(Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn sleep_recovery_handles_session_disconnect_capped_backoff_and_wake_gaps() {
+        let lost = CaptureError::win(
+            "Present",
+            windows_core::Error::from_hresult(DXGI_ERROR_ACCESS_LOST),
+        );
+        let closed =
+            CaptureError::win("Capture", windows_core::Error::from_hresult(RO_E_CLOSED_HR));
+        assert!(is_recoverable_error(&lost));
+        assert!(is_recoverable_error(&closed));
+        assert!(is_recoverable_error(&CaptureError::Timeout));
+        assert!(!is_recoverable_error(&CaptureError::EmptyRegion));
+
+        let mut backoff = RecoveryBackoff::default();
+        for expected_ms in [100, 200, 400, 800, 1600, 3000, 3000, 3000] {
+            assert_eq!(
+                backoff.next_delay_capped(Duration::from_secs(3)),
+                Duration::from_millis(expected_ms)
+            );
+        }
+
+        assert!(!detect_sleep_resume(
+            Duration::from_millis(40),
+            Duration::from_millis(33)
+        ));
+        assert!(detect_sleep_resume(
+            Duration::from_secs(6),
+            Duration::from_millis(33)
+        ));
     }
 }
