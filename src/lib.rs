@@ -4,9 +4,17 @@
 //! (`IDisplayGraphicsCaptureSession` on Windows 11 24H2+, with `WDA_EXCLUDEFROMCAPTURE`
 //! fallback) and BGRA8 region readback.
 
+mod blur;
 mod d3d;
+mod dcomp;
+mod presenter;
+mod shader;
 mod types;
 mod wgc;
+
+pub use blur::{MAX_BLUR_LEVELS, compute_mip_dimensions};
+pub use dcomp::{MAX_SURFACE_DIM, clamp_surface_size};
+pub use presenter::{BlurBackdrop, window_uv_rect};
 
 pub use types::{
     CaptureConfig, CaptureError, CaptureMode, Hwnd, RegionStats, ScreenRect, TextureRegion,

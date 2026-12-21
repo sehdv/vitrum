@@ -1,20 +1,78 @@
 //! D3D11 device creation, WinRT interop, and CPU texture readback helpers.
 
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
+};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
     D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11ShaderResourceView,
+    ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIDevice, IDXGIFactory4,
+};
+use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
 use windows_core::Interface;
 
 use crate::types::{CaptureError, TextureRegion};
 
-/// D3D11 device bundle used for Windows Graphics Capture and readback.
+/// Bounded ring cache of `ID3D11ShaderResourceView`s keyed by COM texture pointer identity.
+///
+/// WGC frame pools recycle 2–3 `ID3D11Texture2D` buffers; caching their SRVs avoids allocating
+/// a new COM view object on every rendered frame.
+pub(crate) struct SrvCache {
+    entries: Vec<(usize, ID3D11ShaderResourceView)>,
+    next_evict: usize,
+    capacity: usize,
+}
+
+impl SrvCache {
+    pub(crate) fn new(capacity: usize) -> Self {
+        let capacity = capacity.max(1);
+        Self {
+            entries: Vec::with_capacity(capacity),
+            next_evict: 0,
+            capacity,
+        }
+    }
+
+    /// Returns a cached SRV for `texture`, creating and inserting one on miss.
+    pub(crate) fn get_or_create(
+        &mut self,
+        device: &ID3D11Device,
+        texture: &ID3D11Texture2D,
+    ) -> Result<ID3D11ShaderResourceView, CaptureError> {
+        let key = texture.as_raw() as usize;
+        if let Some((_, srv)) = self.entries.iter().find(|(k, _)| *k == key) {
+            return Ok(srv.clone());
+        }
+
+        let mut srv = None;
+        // SAFETY: `texture` is a valid live D3D11 texture with shader-resource bind support.
+        unsafe { device.CreateShaderResourceView(texture, None, Some(&mut srv)) }
+            .map_err(|e| CaptureError::win("CreateShaderResourceView(cache)", e))?;
+        let srv = srv.ok_or(CaptureError::Unsupported("CreateShaderResourceView null"))?;
+
+        if self.entries.len() < self.capacity {
+            self.entries.push((key, srv.clone()));
+        } else {
+            self.entries[self.next_evict] = (key, srv.clone());
+            self.next_evict = (self.next_evict + 1) % self.capacity;
+        }
+        Ok(srv)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+/// D3D11 device bundle used for Windows Graphics Capture, blur, shading, and readback.
 pub(crate) struct D3dContext {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
@@ -22,32 +80,17 @@ pub(crate) struct D3dContext {
 }
 
 impl D3dContext {
-    /// Creates a hardware D3D11 device with BGRA support and wraps it as a WinRT `IDirect3DDevice`.
+    /// Creates a D3D11 device on the default hardware adapter (falling back to WARP if none).
+    #[allow(dead_code)]
     pub(crate) fn new() -> Result<Self, CaptureError> {
-        let mut device = None;
-        let mut context = None;
-        let feature_levels = [D3D_FEATURE_LEVEL_11_0];
+        Self::new_for_monitor(None)
+    }
 
-        // SAFETY: Output pointers are valid local Option slots; all parameters match Win32 docs.
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                windows::Win32::Foundation::HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                Some(&feature_levels),
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )
-            .map_err(|e| CaptureError::win("D3D11CreateDevice", e))?;
-        }
-
-        let device = device.ok_or(CaptureError::Unsupported("D3D11CreateDevice returned null"))?;
-        let context = context.ok_or(CaptureError::Unsupported(
-            "D3D11CreateDevice returned null context",
-        ))?;
+    /// Creates a D3D11 device preferring the DXGI adapter that drives `monitor` (important on
+    /// dual-GPU laptops to avoid cross-adapter copies and to enable DXGI Desktop Duplication).
+    pub(crate) fn new_for_monitor(monitor: Option<HMONITOR>) -> Result<Self, CaptureError> {
+        let adapter = monitor.and_then(find_adapter_for_monitor);
+        let (device, context) = create_d3d11_device(adapter.as_ref())?;
 
         let dxgi_device: IDXGIDevice = device
             .cast()
@@ -159,6 +202,89 @@ impl D3dContext {
     }
 }
 
+/// Finds the non-software DXGI adapter owning `target_monitor`, if any.
+fn find_adapter_for_monitor(target_monitor: HMONITOR) -> Option<IDXGIAdapter1> {
+    if target_monitor.is_invalid() {
+        return None;
+    }
+    // SAFETY: `CreateDXGIFactory1` creates a standard DXGI factory with no preconditions.
+    let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1() }.ok()?;
+    let mut adapter_idx = 0u32;
+    loop {
+        // SAFETY: Enumerating adapters until `DXGI_ERROR_NOT_FOUND`.
+        let Ok(adapter) = (unsafe { factory.EnumAdapters1(adapter_idx) }) else {
+            return None;
+        };
+        adapter_idx += 1;
+
+        // SAFETY: `GetDesc1` writes adapter metadata for a valid adapter.
+        if let Ok(desc) = unsafe { adapter.GetDesc1() }
+            && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0
+        {
+            continue;
+        }
+
+        let mut out_idx = 0u32;
+        loop {
+            // SAFETY: Enumerating outputs of `adapter` until `DXGI_ERROR_NOT_FOUND`.
+            let Ok(output) = (unsafe { adapter.EnumOutputs(out_idx) }) else {
+                break;
+            };
+            out_idx += 1;
+            // SAFETY: `GetDesc` populates `DXGI_OUTPUT_DESC` for a valid output.
+            if let Ok(out_desc) = unsafe { output.GetDesc() }
+                && out_desc.Monitor == target_monitor
+            {
+                return Some(adapter);
+            }
+        }
+    }
+}
+
+/// Creates a D3D11 device on `preferred_adapter`, falling back to default hardware, then WARP.
+fn create_d3d11_device(
+    preferred_adapter: Option<&IDXGIAdapter1>,
+) -> Result<(ID3D11Device, ID3D11DeviceContext), CaptureError> {
+    let feature_levels = [D3D_FEATURE_LEVEL_11_0];
+    let try_create = |adapter: Option<&IDXGIAdapter1>, driver| {
+        let base_adapter: Option<windows::Win32::Graphics::Dxgi::IDXGIAdapter> =
+            adapter.and_then(|a| a.cast().ok());
+        let mut device = None;
+        let mut context = None;
+        // SAFETY: Output pointers are valid local Option slots; `base_adapter` is live if Some.
+        unsafe {
+            D3D11CreateDevice(
+                base_adapter.as_ref(),
+                driver,
+                windows::Win32::Foundation::HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&feature_levels),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )?;
+        }
+        match (device, context) {
+            (Some(d), Some(c)) => Ok((d, c)),
+            _ => Err(windows_core::Error::from_hresult(
+                windows::Win32::Foundation::E_FAIL,
+            )),
+        }
+    };
+
+    if let Some(adapter) = preferred_adapter
+        && let Ok(pair) = try_create(Some(adapter), D3D_DRIVER_TYPE_UNKNOWN)
+    {
+        return Ok(pair);
+    }
+    if let Ok(pair) = try_create(None, D3D_DRIVER_TYPE_HARDWARE) {
+        return Ok(pair);
+    }
+    try_create(None, D3D_DRIVER_TYPE_WARP)
+        .map_err(|e| CaptureError::win("D3D11CreateDevice(WARP fallback)", e))
+}
+
 /// Copies `height` rows of `width * 4` bytes from a pitched staging buffer into a tightly packed vec.
 fn copy_mapped_rows(
     base: *const u8,
@@ -240,5 +366,58 @@ mod tests {
             copy_mapped_rows(buf.as_ptr(), 4, 1, 1).expect("1x1 copy"),
             vec![1, 2, 3, 4]
         );
+    }
+
+    #[test]
+    fn find_adapter_rejects_null_monitor_and_device_creation_succeeds() {
+        assert!(find_adapter_for_monitor(HMONITOR::default()).is_none());
+        let ctx = D3dContext::new_for_monitor(None).expect("hardware or WARP D3D11 device");
+        assert!(ctx.device.cast::<IDXGIDevice>().is_ok());
+    }
+
+    #[test]
+    fn srv_cache_hits_on_same_texture_and_evicts_at_capacity() {
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT,
+        };
+
+        let ctx = D3dContext::new().expect("D3D11 device");
+        let make_tex = || {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: 4,
+                Height: 4,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut tex = None;
+            // SAFETY: Valid 4x4 BGRA8 shader-resource texture descriptor.
+            unsafe { ctx.device.CreateTexture2D(&desc, None, Some(&mut tex)) }.expect("tex");
+            tex.expect("non-null tex")
+        };
+
+        let t1 = make_tex();
+        let t2 = make_tex();
+        let t3 = make_tex();
+        let mut cache = SrvCache::new(2);
+
+        let s1a = cache.get_or_create(&ctx.device, &t1).expect("srv1");
+        let s1b = cache.get_or_create(&ctx.device, &t1).expect("srv1 hit");
+        assert_eq!(s1a.as_raw(), s1b.as_raw());
+        assert_eq!(cache.len(), 1);
+
+        let _ = cache.get_or_create(&ctx.device, &t2).expect("srv2");
+        assert_eq!(cache.len(), 2);
+
+        let _ = cache.get_or_create(&ctx.device, &t3).expect("srv3 evict");
+        assert_eq!(cache.len(), 2);
     }
 }

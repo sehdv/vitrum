@@ -90,12 +90,31 @@ impl AffinityGuard {
     }
 
     fn apply(&mut self, hwnd: Hwnd) -> Result<(), CaptureError> {
+        if self.0.contains(&hwnd) {
+            return Ok(());
+        }
         // SAFETY: Caller supplies valid HWNDs belonging to the current process.
         unsafe { SetWindowDisplayAffinity(HWND(hwnd.0 as *mut c_void), WDA_EXCLUDEFROMCAPTURE) }
             .map_err(|e| {
                 CaptureError::win("SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)", e)
             })?;
         self.0.push(hwnd);
+        Ok(())
+    }
+
+    fn sync(&mut self, desired: &[Hwnd]) -> Result<(), CaptureError> {
+        self.0.retain(|hwnd| {
+            if desired.contains(hwnd) {
+                true
+            } else {
+                // SAFETY: Restoring display affinity to `WDA_NONE` is safe even if destroyed.
+                let _ = unsafe { SetWindowDisplayAffinity(HWND(hwnd.0 as *mut c_void), WDA_NONE) };
+                false
+            }
+        });
+        for &hwnd in desired {
+            self.apply(hwnd)?;
+        }
         Ok(())
     }
 }
@@ -149,7 +168,7 @@ impl MonitorCapture {
         }
 
         let monitor_rect = query_monitor_rect(hmonitor)?;
-        let d3d = D3dContext::new()?;
+        let d3d = D3dContext::new_for_monitor(Some(hmonitor))?;
 
         let interop: IGraphicsCaptureItemInterop =
             windows_core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
@@ -224,10 +243,70 @@ impl MonitorCapture {
         query_session_exclusions(&self.session)
     }
 
+    /// Requests a minimum interval between captured frames (`IGraphicsCaptureSession5`).
+    /// Returns `true` if the OS accepted the pacing interval.
+    pub fn set_min_update_interval(&self, interval: Duration) -> bool {
+        self.session
+            .SetMinUpdateInterval(duration_to_winrt_timespan(interval))
+            .is_ok()
+    }
+
+    /// Updates the set of excluded windows live without restarting the capture session.
+    pub fn set_excluded_windows(&mut self, excluded: &[Hwnd]) -> Result<(), CaptureError> {
+        match self.mode {
+            CaptureMode::Session => {
+                let display_session = self
+                    .session
+                    .cast::<IDisplayGraphicsCaptureSession>()
+                    .map_err(|e| CaptureError::win("cast::<IDisplayGraphicsCaptureSession>", e))?;
+                let iterable = build_window_id_iterable(excluded);
+                let mut iteration = 0u64;
+                // SAFETY: `iterable` is a live `IIterable<WindowId>` and `iteration` is valid.
+                let hr = unsafe {
+                    display_session.set_window_exclusion_list(iterable.as_raw(), &mut iteration)
+                };
+                hr.ok()
+                    .map_err(|e| CaptureError::win("SetWindowExclusionList", e))
+            }
+            CaptureMode::Affinity => self._affinity_guard.sync(excluded),
+        }
+    }
+
+    /// Non-blocking drain returning the newest available frame (dropping stale queued frames
+    /// to keep glass latency minimal).
+    pub fn try_latest_frame(&self) -> Result<Option<CapturedFrame>, CaptureError> {
+        let mut latest = None;
+        while let Ok(frame) = self.frame_pool.TryGetNextFrame() {
+            latest = Some(frame);
+        }
+        let Some(frame) = latest else {
+            return Ok(None);
+        };
+        let texture = texture_from_frame(&frame)?;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: `texture` is a valid D3D11 texture backed by `frame`.
+        unsafe { texture.GetDesc(&mut desc) };
+        Ok(Some(CapturedFrame {
+            _frame: frame,
+            texture,
+            width: desc.Width,
+            height: desc.Height,
+            monitor_rect: self.monitor_rect,
+        }))
+    }
+
     /// Returns the screen-space bounds of the captured monitor.
     #[must_use]
     pub fn monitor_rect(&self) -> ScreenRect {
         self.monitor_rect
+    }
+
+    pub(crate) fn device(&self) -> &windows::Win32::Graphics::Direct3D11::ID3D11Device {
+        &self.d3d.device
+    }
+
+    pub(crate) fn context(&self) -> &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext {
+        &self.d3d.context
     }
 
     /// Polls for the next captured frame until one arrives or `timeout` elapses.
@@ -394,9 +473,26 @@ fn query_session_exclusions(session: &GraphicsCaptureSession) -> Option<Vec<Hwnd
     Some(out)
 }
 
+/// Converts a `Duration` into WinRT `TimeSpan` (100-nanosecond ticks), saturating at `i64::MAX`.
+pub(crate) fn duration_to_winrt_timespan(duration: Duration) -> windows::Foundation::TimeSpan {
+    let ticks_u128 = duration.as_nanos() / 100;
+    let ticks = i64::try_from(ticks_u128).unwrap_or(i64::MAX);
+    windows::Foundation::TimeSpan { Duration: ticks }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duration_to_winrt_timespan_converts_and_saturates() {
+        assert_eq!(
+            duration_to_winrt_timespan(Duration::from_millis(16)).Duration,
+            160_000
+        );
+        assert_eq!(duration_to_winrt_timespan(Duration::ZERO).Duration, 0);
+        assert_eq!(duration_to_winrt_timespan(Duration::MAX).Duration, i64::MAX);
+    }
 
     #[test]
     fn build_window_id_iterable_preserves_order_and_values() {
