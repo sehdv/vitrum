@@ -126,7 +126,8 @@ pub(crate) fn compile_hlsl(
         Arc::from(std::slice::from_raw_parts(ptr, len))
     };
     if let Ok(mut guard) = dxbc_cache().write() {
-        guard.insert(key, Arc::clone(&bytes));
+        let stored = guard.entry(key).or_insert_with(|| Arc::clone(&bytes));
+        return Ok(Arc::clone(stored));
     }
     Ok(bytes)
 }

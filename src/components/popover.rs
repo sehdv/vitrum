@@ -28,7 +28,12 @@ impl GlassPopover {
         } else {
             32.0
         };
-        let bounds = UiRect::new(x, y, width.max(60.0), item_count as f32 * row_h + 2.0 * pad);
+        let width = if width.is_finite() {
+            width.max(60.0)
+        } else {
+            160.0
+        };
+        let bounds = UiRect::new(x, y, width, item_count as f32 * row_h + 2.0 * pad);
         Self {
             bounds,
             item_count,
@@ -170,5 +175,12 @@ mod tests {
             Some(2)
         );
         assert!(!menu.is_open());
+    }
+
+    #[test]
+    fn glass_popover_handles_negative_width_and_row_height() {
+        let menu = GlassPopover::new(0.0, 0.0, -50.0, 2, -10.0);
+        assert!(menu.bounds().width >= 60.0);
+        assert!(menu.bounds().height >= 40.0);
     }
 }
