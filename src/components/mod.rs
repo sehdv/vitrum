@@ -5,8 +5,10 @@
 //! GPU glass shader.
 
 pub mod button;
+pub mod tabs;
 
 pub use button::GlassButton;
+pub use tabs::GlassSegmentedTabs;
 
 use crate::shape::sdf_rounded_box;
 
