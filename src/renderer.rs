@@ -153,6 +153,31 @@ impl GlassRenderer {
         self.lenses.is_animating()
     }
 
+    /// Requests a minimum WGC capture interval (`IGraphicsCaptureSession5`).
+    pub fn set_min_update_interval(&self, interval: Duration) -> bool {
+        self.capture.set_min_update_interval(interval)
+    }
+
+    /// Reads back a tiny 4x4 (64-byte) sample from the deepest blur mip (or captured frame)
+    /// for ultra-fast backdrop luminance and dominant-color estimation.
+    pub fn sample_tiny_backdrop_bgra(&self) -> Option<Vec<u8>> {
+        let (tex, (w, h)) = if let Some((tex, dim)) = self.blur.smallest_mip() {
+            (tex, dim)
+        } else {
+            let frame = self.last_frame.as_ref()?;
+            (frame.texture(), (frame.width(), frame.height()))
+        };
+        let sw = w.clamp(1, 4);
+        let sh = h.clamp(1, 4);
+        let region = crate::types::TextureRegion {
+            x: (w.saturating_sub(sw)) / 2,
+            y: (h.saturating_sub(sh)) / 2,
+            width: sw,
+            height: sh,
+        };
+        self.capture.readback_texture_region(tex, region).ok()
+    }
+
     /// Renders one glass frame if a new capture frame arrived, window bounds changed, or
     /// parameters/lenses changed. Returns `Ok(true)` if a frame was presented, `Ok(false)` if
     /// skipped (zero GPU work when idle).
@@ -200,6 +225,7 @@ impl GlassRenderer {
         let sharp_srv = self.srv_cache.get_or_create(&device, frame.texture())?;
         let resolved_look = self.options.look.resolve(self.backdrop_luma);
         let blur_srv = if resolved_look.blur_passes == 0 {
+            self.blur.clear_last_depth();
             sharp_srv.clone()
         } else {
             let (srv, _, _) = self.blur.run(

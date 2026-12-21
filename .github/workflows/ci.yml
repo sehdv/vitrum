@@ -87,6 +87,21 @@ jobs:
       - name: Rust tests - renderer
         if: hashFiles('Cargo.toml') != ''
         run: "cargo test --lib renderer::"
+      - name: Rust tests - visibility
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib visibility::"
+      - name: Rust tests - power policy
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib power::"
+      - name: Rust tests - backdrop luma
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib luma::"
+      - name: Rust tests - metrics
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib metrics::"
+      - name: Rust tests - engine
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib engine::"
       - name: Rust tests - directcomposition
         if: hashFiles('Cargo.toml') != ''
         run: "cargo test --lib dcomp::"

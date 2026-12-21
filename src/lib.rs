@@ -7,22 +7,31 @@
 mod blur;
 mod d3d;
 mod dcomp;
+mod engine;
 mod glass_shader;
 mod lens;
 mod look;
+mod luma;
+mod metrics;
+mod power;
 mod presenter;
 mod renderer;
 mod shader;
 mod shape;
 mod spring;
 mod types;
+mod visibility;
 mod wgc;
 
 pub use blur::{MAX_BLUR_LEVELS, compute_mip_dimensions};
 pub use dcomp::{MAX_SURFACE_DIM, clamp_surface_size};
+pub use engine::GlassEngine;
 pub use glass_shader::GlassConstants;
 pub use lens::{GpuLens, LensBank, LensSpec, MAX_LENSES};
 pub use look::{GlassPreset, LookParams, ResolvedLook, ToneMode};
+pub use luma::{BackdropReading, BackdropTracker, extract_dominant_rgb};
+pub use metrics::{GlassMetrics, MetricsCollector, WindowStatus};
+pub use power::{PowerPolicy, PowerSource, query_power_source};
 pub use presenter::{BlurBackdrop, window_uv_rect};
 pub use renderer::{GlassOptions, GlassRenderer};
 pub use shape::{CornerStyle, DropShadow, GlassShape, ResolvedShape, sdf_rounded_box};
@@ -32,4 +41,5 @@ pub use types::{
     CaptureConfig, CaptureError, CaptureMode, Hwnd, RegionStats, ScreenRect, TextureRegion,
     compute_bgra_stats, crop_screen_rect_to_texture, split_horizontal_bgra_stats,
 };
+pub use visibility::{WindowVisibility, inspect_window_visibility, rect_fully_covers};
 pub use wgc::{CapturedFrame, MonitorCapture};

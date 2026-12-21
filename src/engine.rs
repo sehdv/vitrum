@@ -1,0 +1,389 @@
+//! Thread-safe multi-window `GlassEngine` runtime with automatic visibility/occlusion
+//! skipping, AC/battery FPS pacing, and smoothed backdrop luminance tracking.
+
+use std::collections::HashMap;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, RwLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crate::lens::LensSpec;
+use crate::look::{GlassPreset, LookParams};
+use crate::luma::{BackdropReading, BackdropTracker};
+use crate::metrics::{GlassMetrics, MetricsCollector, WindowStatus};
+use crate::power::{PowerPolicy, PowerSource, query_power_source};
+use crate::renderer::{GlassOptions, GlassRenderer};
+use crate::types::{CaptureConfig, CaptureMode, Hwnd};
+use crate::visibility::inspect_window_visibility;
+
+enum EngineCmd {
+    Attach {
+        hwnd: Hwnd,
+        options: GlassOptions,
+    },
+    Detach(Hwnd),
+    SetGlobalLook(LookParams),
+    SetWindowOptions {
+        hwnd: Hwnd,
+        options: GlassOptions,
+    },
+    SetLens {
+        hwnd: Hwnd,
+        slot: usize,
+        spec: Option<LensSpec>,
+    },
+    SetCursor {
+        hwnd: Hwnd,
+        cursor_px: Option<[f32; 2]>,
+    },
+    Shutdown,
+}
+
+#[derive(Default)]
+struct SharedSnapshot {
+    metrics: GlassMetrics,
+    statuses: HashMap<Hwnd, WindowStatus>,
+    readings: HashMap<Hwnd, BackdropReading>,
+}
+
+/// Top-level thread-safe Vitrum glass engine managing one or more attached windows.
+pub struct GlassEngine {
+    tx: Sender<EngineCmd>,
+    shared: Arc<RwLock<SharedSnapshot>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Default for GlassEngine {
+    fn default() -> Self {
+        Self::start(PowerPolicy::default())
+    }
+}
+
+impl GlassEngine {
+    /// Starts the background Vitrum glass engine worker with the given [`PowerPolicy`].
+    #[must_use]
+    pub fn start(policy: PowerPolicy) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let shared = Arc::new(RwLock::new(SharedSnapshot::default()));
+        let shared_worker = Arc::clone(&shared);
+
+        let worker = thread::Builder::new()
+            .name("vitrum-engine".to_string())
+            .spawn(move || run_worker(rx, shared_worker, policy))
+            .expect("spawn vitrum-engine worker thread");
+
+        Self {
+            tx,
+            shared,
+            worker: Some(worker),
+        }
+    }
+
+    /// Attaches live liquid/frosted glass behind `hwnd`.
+    pub fn attach(&self, hwnd: Hwnd, options: GlassOptions) {
+        let _ = self.tx.send(EngineCmd::Attach { hwnd, options });
+    }
+
+    /// Detaches glass from `hwnd` and releases its DirectComposition lower target.
+    pub fn detach(&self, hwnd: Hwnd) {
+        let _ = self.tx.send(EngineCmd::Detach(hwnd));
+    }
+
+    /// Updates [`LookParams`] for all attached windows and sets the default for future windows.
+    pub fn set_look(&self, look: LookParams) {
+        let _ = self.tx.send(EngineCmd::SetGlobalLook(look));
+    }
+
+    /// Applies a curated [`GlassPreset`] to all attached windows.
+    pub fn set_preset(&self, preset: GlassPreset) {
+        self.set_look(LookParams::from_preset(preset));
+    }
+
+    /// Updates full [`GlassOptions`] for a specific attached window.
+    pub fn set_window_options(&self, hwnd: Hwnd, options: GlassOptions) {
+        let _ = self.tx.send(EngineCmd::SetWindowOptions { hwnd, options });
+    }
+
+    /// Sets or fades out a dynamic refractive glass lens on `hwnd`.
+    pub fn set_lens(&self, hwnd: Hwnd, slot: usize, spec: Option<LensSpec>) {
+        let _ = self.tx.send(EngineCmd::SetLens { hwnd, slot, spec });
+    }
+
+    /// Updates window-local cursor coordinates (in physical pixels) for interactive rim sheen.
+    pub fn set_cursor(&self, hwnd: Hwnd, cursor_px: Option<[f32; 2]>) {
+        let _ = self.tx.send(EngineCmd::SetCursor { hwnd, cursor_px });
+    }
+
+    /// Returns the latest smoothed backdrop reading (luminance, dominant RGB, light/dark UI hint).
+    #[must_use]
+    pub fn backdrop_reading(&self, hwnd: Hwnd) -> BackdropReading {
+        self.shared
+            .read()
+            .ok()
+            .and_then(|s| s.readings.get(&hwnd).copied())
+            .unwrap_or_default()
+    }
+
+    /// Returns the current lifecycle status for `hwnd`, if attached.
+    #[must_use]
+    pub fn status(&self, hwnd: Hwnd) -> Option<WindowStatus> {
+        self.shared
+            .read()
+            .ok()
+            .and_then(|s| s.statuses.get(&hwnd).copied())
+    }
+
+    /// Returns a snapshot of engine-wide performance and cost-control telemetry.
+    #[must_use]
+    pub fn metrics(&self) -> GlassMetrics {
+        self.shared.read().map(|s| s.metrics).unwrap_or_default()
+    }
+}
+
+impl Drop for GlassEngine {
+    fn drop(&mut self) {
+        let _ = self.tx.send(EngineCmd::Shutdown);
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+struct ManagedWindow {
+    renderer: GlassRenderer,
+    tracker: BackdropTracker,
+    status: WindowStatus,
+    last_render: Instant,
+    frame_counter: u64,
+    last_pacing: Option<Duration>,
+}
+
+fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, policy: PowerPolicy) {
+    let mut windows: HashMap<Hwnd, ManagedWindow> = HashMap::new();
+    let mut global_look: Option<LookParams> = None;
+    let mut metrics = MetricsCollector::default();
+    let mut power = query_power_source();
+    let mut last_power_check = Instant::now();
+
+    loop {
+        let sleep_dur = compute_worker_sleep(&windows, policy, power);
+        match rx.recv_timeout(sleep_dur) {
+            Ok(cmd) => {
+                if !handle_cmd(cmd, &mut windows, &mut global_look, &shared) {
+                    break;
+                }
+                while let Ok(more) = rx.try_recv() {
+                    if !handle_cmd(more, &mut windows, &mut global_look, &shared) {
+                        return;
+                    }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+
+        if last_power_check.elapsed() >= Duration::from_secs(2) {
+            power = query_power_source();
+            last_power_check = Instant::now();
+        }
+
+        let mut destroyed = Vec::new();
+        let mut active_mode: Option<CaptureMode> = None;
+        let mut max_fps = 0u32;
+
+        for (&hwnd, win) in &mut windows {
+            let vis = inspect_window_visibility(hwnd);
+            if !vis.is_rendered() {
+                if vis == crate::visibility::WindowVisibility::Destroyed {
+                    destroyed.push(hwnd);
+                } else {
+                    win.status = WindowStatus::Paused(vis);
+                    metrics.record_skipped();
+                }
+                continue;
+            }
+
+            let animating = win.renderer.is_animating();
+            let fps = policy.target_fps(vis, power, animating);
+            max_fps = max_fps.max(fps);
+            let Some(interval) = policy.frame_interval(vis, power, animating) else {
+                win.status = WindowStatus::Paused(vis);
+                metrics.record_skipped();
+                continue;
+            };
+
+            if win.last_pacing != Some(interval) {
+                let _ = win.renderer.set_min_update_interval(interval);
+                win.last_pacing = Some(interval);
+            }
+
+            if win.last_render.elapsed() < interval && !animating {
+                continue;
+            }
+
+            let t0 = Instant::now();
+            match win.renderer.render_frame(Some(Duration::from_millis(20))) {
+                Ok(true) => {
+                    let us = t0.elapsed().as_micros() as u64;
+                    metrics.record_rendered(us);
+                    win.status = WindowStatus::Running;
+                    win.last_render = Instant::now();
+                    win.frame_counter = win.frame_counter.saturating_add(1);
+                    active_mode = Some(win.renderer.mode());
+
+                    // Sample 64-byte backdrop luma on first frame and every 8th frame thereafter.
+                    if (win.frame_counter == 1 || win.frame_counter.is_multiple_of(8))
+                        && let Some(sample) = win.renderer.sample_tiny_backdrop_bgra()
+                    {
+                        let reading = win.tracker.ingest_bgra(&sample);
+                        win.renderer.set_backdrop_luma(reading.luma);
+                    }
+                }
+                Ok(false) => {
+                    win.status = WindowStatus::Running;
+                    active_mode = Some(win.renderer.mode());
+                    metrics.record_skipped();
+                }
+                Err(err) => {
+                    log::warn!("vitrum render_frame error for {hwnd:?}: {err}");
+                    win.status = WindowStatus::Recovering;
+                }
+            }
+        }
+
+        for hwnd in destroyed {
+            windows.remove(&hwnd);
+        }
+
+        metrics.update_state(windows.len(), active_mode, max_fps);
+        publish_snapshot(&shared, &windows, metrics.snapshot());
+    }
+}
+
+fn handle_cmd(
+    cmd: EngineCmd,
+    windows: &mut HashMap<Hwnd, ManagedWindow>,
+    global_look: &mut Option<LookParams>,
+    shared: &Arc<RwLock<SharedSnapshot>>,
+) -> bool {
+    match cmd {
+        EngineCmd::Attach { hwnd, mut options } => {
+            if let Some(look) = *global_look {
+                options.look = look;
+            }
+            match GlassRenderer::attach(hwnd, CaptureConfig::default(), options) {
+                Ok(renderer) => {
+                    windows.insert(
+                        hwnd,
+                        ManagedWindow {
+                            renderer,
+                            tracker: BackdropTracker::default(),
+                            status: WindowStatus::Running,
+                            last_render: Instant::now() - Duration::from_secs(1),
+                            frame_counter: 0,
+                            last_pacing: None,
+                        },
+                    );
+                }
+                Err(err) => {
+                    log::warn!("vitrum attach failed for {hwnd:?}: {err}");
+                    if let Ok(mut snap) = shared.write() {
+                        snap.statuses.insert(hwnd, WindowStatus::Fallback);
+                    }
+                }
+            }
+            true
+        }
+        EngineCmd::Detach(hwnd) => {
+            windows.remove(&hwnd);
+            if let Ok(mut snap) = shared.write() {
+                snap.statuses.remove(&hwnd);
+                snap.readings.remove(&hwnd);
+            }
+            true
+        }
+        EngineCmd::SetGlobalLook(look) => {
+            *global_look = Some(look);
+            for win in windows.values_mut() {
+                win.renderer.set_look(look);
+            }
+            true
+        }
+        EngineCmd::SetWindowOptions { hwnd, options } => {
+            if let Some(win) = windows.get_mut(&hwnd) {
+                win.renderer.set_options(options);
+            }
+            true
+        }
+        EngineCmd::SetLens { hwnd, slot, spec } => {
+            if let Some(win) = windows.get_mut(&hwnd) {
+                win.renderer.set_lens(slot, spec);
+            }
+            true
+        }
+        EngineCmd::SetCursor { hwnd, cursor_px } => {
+            if let Some(win) = windows.get_mut(&hwnd) {
+                win.renderer.set_cursor(cursor_px);
+            }
+            true
+        }
+        EngineCmd::Shutdown => false,
+    }
+}
+
+fn compute_worker_sleep(
+    windows: &HashMap<Hwnd, ManagedWindow>,
+    policy: PowerPolicy,
+    power: PowerSource,
+) -> Duration {
+    if windows.is_empty() {
+        return Duration::from_millis(50);
+    }
+    let any_anim = windows.values().any(|w| w.renderer.is_animating());
+    if any_anim {
+        return Duration::from_millis(8);
+    }
+    let min_interval = policy
+        .frame_interval(
+            crate::visibility::WindowVisibility::VisibleForeground,
+            power,
+            false,
+        )
+        .unwrap_or(Duration::from_millis(33));
+    min_interval.min(Duration::from_millis(33))
+}
+
+fn publish_snapshot(
+    shared: &Arc<RwLock<SharedSnapshot>>,
+    windows: &HashMap<Hwnd, ManagedWindow>,
+    metrics: GlassMetrics,
+) {
+    if let Ok(mut snap) = shared.write() {
+        snap.metrics = metrics;
+        snap.statuses
+            .retain(|k, v| windows.contains_key(k) || *v == WindowStatus::Fallback);
+        snap.readings.retain(|k, _| windows.contains_key(k));
+        for (&hwnd, win) in windows {
+            snap.statuses.insert(hwnd, win.status);
+            snap.readings.insert(hwnd, win.tracker.reading());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_starts_handles_invalid_hwnd_gracefully_and_shuts_down_cleanly() {
+        let engine = GlassEngine::default();
+        let bogus = Hwnd::new(0x7FFF_0009).expect("non-zero");
+        engine.attach(bogus, GlassOptions::default());
+        std::thread::sleep(Duration::from_millis(80));
+        // Invalid HWND falls back safely instead of panicking.
+        let status = engine.status(bogus);
+        assert!(matches!(status, Some(WindowStatus::Fallback) | None));
+        engine.detach(bogus);
+        drop(engine);
+    }
+}
