@@ -316,6 +316,7 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                 metrics.record_skipped();
                 continue;
             }
+            active_mode = active_mode.or_else(|| win.renderer.as_ref().map(GlassRenderer::mode));
             let animating = win
                 .renderer
                 .as_ref()
@@ -716,6 +717,16 @@ mod tests {
                 .options
                 .look,
             opts_frosted.look
+        );
+    }
+
+    #[test]
+    fn metrics_retains_capture_mode_when_all_windows_pace_skip() {
+        let mut collector = MetricsCollector::default();
+        collector.update_state(1, Some(CaptureMode::Session), 30);
+        assert_eq!(
+            collector.snapshot().capture_mode,
+            Some(CaptureMode::Session)
         );
     }
 }
