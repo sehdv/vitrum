@@ -138,9 +138,9 @@ impl GlassShape {
             CornerStyle::Squircle(p) => finite_or(p, 4.5).clamp(2.0, 8.0),
         };
         let short_side = w.min(h);
-        let bevel_width = (short_side * 0.16)
+        let bevel_width = (short_side * 0.08)
             .clamp(6.0, (short_side / 3.0).max(6.0))
-            .min(42.0);
+            .min(14.0);
 
         ResolvedShape {
             center: [x + half_w, y + half_h],
@@ -254,5 +254,20 @@ mod tests {
         }
         .sanitized();
         assert_eq!(s, [0.0, 1.0, 8.0]);
+    }
+
+    #[test]
+    fn bevel_width_stays_confined_to_rim_on_large_windows() {
+        let large = GlassShape::default().resolve(1280, 720);
+        assert!(large.bevel_width >= 6.0 && large.bevel_width <= 14.0);
+
+        let small = GlassShape::Capsule {
+            x: 0.0,
+            y: 0.0,
+            width: 36.0,
+            height: 18.0,
+        }
+        .resolve(400, 300);
+        assert!(small.bevel_width >= 6.0 && small.bevel_width <= 14.0);
     }
 }
