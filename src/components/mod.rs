@@ -5,10 +5,28 @@
 //! GPU glass shader.
 
 pub mod button;
+pub mod card;
+pub mod dock;
+pub mod navbar;
+pub mod popover;
+pub mod scene;
+pub mod search_pill;
+pub mod slider;
+pub mod switch;
 pub mod tabs;
+pub mod toast;
 
 pub use button::GlassButton;
+pub use card::{CardElevation, GlassCard};
+pub use dock::GlassDock;
+pub use navbar::GlassNavbar;
+pub use popover::GlassPopover;
+pub use scene::GlassScene;
+pub use search_pill::GlassSearchPill;
+pub use slider::GlassSlider;
+pub use switch::GlassSwitch;
 pub use tabs::GlassSegmentedTabs;
+pub use toast::{GlassToast, ToastState};
 
 use crate::shape::sdf_rounded_box;
 
