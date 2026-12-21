@@ -4,13 +4,8 @@
 import { pathToFileURL } from 'node:url';
 import { git, rangeBase } from './lib/git-range.mjs';
 
-export const SECRET_PATTERNS = [
-  { name: 'Anthropic API key', re: /\bsk-ant-[a-zA-Z0-9_-]{10,}/ },
-  { name: 'Google API key', re: /\bAIza[0-9A-Za-z_-]{20,}/ },
-  { name: 'GitHub token', re: /\bgh[pousr]_[0-9A-Za-z]{20,}/ },
-  { name: 'Slack token', re: /\bxox[baprs]-[0-9A-Za-z-]{10,}/ },
-  { name: 'Private key header', re: /-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----/ },
-];
+import { SECRET_PATTERNS } from './lint-quality.mjs';
+export { SECRET_PATTERNS };
 
 export function parseAddedLines(patch) {
   const out = [];
