@@ -4,29 +4,53 @@
 //! emitting [`crate::LensSpec`] and [`crate::GlassShape`] descriptors directly for `vitrum`'s
 //! GPU glass shader.
 
+pub mod accordion;
 pub mod badge;
+pub mod breadcrumb;
 pub mod button;
 pub mod card;
+pub mod chip;
+pub mod command_bar;
 pub mod dock;
+pub mod drawer;
+pub mod fab;
+pub mod media_card;
+pub mod modal;
 pub mod navbar;
 pub mod popover;
+pub mod progress;
 pub mod scene;
 pub mod search_pill;
+pub mod sidebar;
 pub mod slider;
+pub mod split_pane;
+pub mod stepper;
 pub mod switch;
 pub mod tabs;
 pub mod toast;
 pub mod tooltip;
 
+pub use accordion::GlassAccordion;
 pub use badge::GlassBadge;
+pub use breadcrumb::GlassBreadcrumb;
 pub use button::GlassButton;
 pub use card::{CardElevation, GlassCard};
+pub use chip::GlassChipGroup;
+pub use command_bar::{CommandKey, GlassCommandBar};
 pub use dock::GlassDock;
+pub use drawer::{DrawerEdge, GlassDrawer};
+pub use fab::GlassFab;
+pub use media_card::{GlassMediaCard, MediaEvent};
+pub use modal::GlassModal;
 pub use navbar::GlassNavbar;
 pub use popover::GlassPopover;
+pub use progress::{GlassProgress, ProgressMode};
 pub use scene::GlassScene;
 pub use search_pill::GlassSearchPill;
+pub use sidebar::{GlassSidebar, SidebarMode};
 pub use slider::GlassSlider;
+pub use split_pane::GlassSplitPane;
+pub use stepper::GlassStepper;
 pub use switch::GlassSwitch;
 pub use tabs::GlassSegmentedTabs;
 pub use toast::{GlassToast, ToastState};
