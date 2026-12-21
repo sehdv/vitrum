@@ -16,6 +16,7 @@ mod shader;
 mod shape;
 mod spring;
 mod types;
+mod visibility;
 mod wgc;
 
 pub use blur::{MAX_BLUR_LEVELS, compute_mip_dimensions};
@@ -32,4 +33,5 @@ pub use types::{
     CaptureConfig, CaptureError, CaptureMode, Hwnd, RegionStats, ScreenRect, TextureRegion,
     compute_bgra_stats, crop_screen_rect_to_texture, split_horizontal_bgra_stats,
 };
+pub use visibility::{WindowVisibility, inspect_window_visibility, rect_fully_covers};
 pub use wgc::{CapturedFrame, MonitorCapture};
