@@ -5,6 +5,7 @@
 //! fallback) and BGRA8 region readback.
 
 mod blur;
+pub mod components;
 mod d3d;
 mod dcomp;
 mod engine;

@@ -102,6 +102,9 @@ jobs:
       - name: Rust tests - engine
         if: hashFiles('Cargo.toml') != ''
         run: "cargo test --lib engine::"
+      - name: Rust tests - ui components
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib components::"
       - name: Rust tests - directcomposition
         if: hashFiles('Cargo.toml') != ''
         run: "cargo test --lib dcomp::"

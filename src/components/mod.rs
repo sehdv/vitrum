@@ -1,0 +1,132 @@
+//! Framework-agnostic interactive Liquid Glass UI components.
+//!
+//! Each component manages spring-driven motion, SDF hit-testing, and pointer/keyboard state,
+//! emitting [`crate::LensSpec`] and [`crate::GlassShape`] descriptors directly for `vitrum`'s
+//! GPU glass shader.
+
+pub mod button;
+pub mod card;
+pub mod dock;
+pub mod navbar;
+pub mod popover;
+pub mod scene;
+pub mod search_pill;
+pub mod slider;
+pub mod switch;
+pub mod tabs;
+pub mod toast;
+
+pub use button::GlassButton;
+pub use card::{CardElevation, GlassCard};
+pub use dock::GlassDock;
+pub use navbar::GlassNavbar;
+pub use popover::GlassPopover;
+pub use scene::GlassScene;
+pub use search_pill::GlassSearchPill;
+pub use slider::GlassSlider;
+pub use switch::GlassSwitch;
+pub use tabs::GlassSegmentedTabs;
+pub use toast::{GlassToast, ToastState};
+
+use crate::shape::sdf_rounded_box;
+
+/// Window-local rectangle in physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UiRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl UiRect {
+    /// Creates a sanitized rectangle with finite origin and non-negative dimensions.
+    #[must_use]
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x: finite_or(x, 0.0),
+            y: finite_or(y, 0.0),
+            width: finite_or(width, 0.0).max(0.0),
+            height: finite_or(height, 0.0).max(0.0),
+        }
+    }
+
+    /// Returns the rectangle center `(cx, cy)`.
+    #[must_use]
+    pub fn center(self) -> [f32; 2] {
+        [self.x + 0.5 * self.width, self.y + 0.5 * self.height]
+    }
+
+    /// Returns a scaled rectangle anchored at the same center.
+    #[must_use]
+    pub fn scaled_centered(self, scale: f32) -> Self {
+        let s = finite_or(scale, 1.0).clamp(0.1, 3.0);
+        let nw = self.width * s;
+        let nh = self.height * s;
+        Self {
+            x: self.x + 0.5 * (self.width - nw),
+            y: self.y + 0.5 * (self.height - nh),
+            width: nw,
+            height: nh,
+        }
+    }
+
+    /// Returns `true` if point `(px, py)` lies inside this rounded rectangle.
+    #[must_use]
+    pub fn hit_test(self, px: f32, py: f32, corner_radius: f32) -> bool {
+        if !px.is_finite() || !py.is_finite() || self.width <= 0.0 || self.height <= 0.0 {
+            return false;
+        }
+        let half_w = 0.5 * self.width;
+        let half_h = 0.5 * self.height;
+        let r = finite_or(corner_radius, 0.0).clamp(0.0, half_w.min(half_h));
+        let c = self.center();
+        sdf_rounded_box([px - c[0], py - c[1]], [half_w, half_h], r, 2.0) <= 0.0
+    }
+}
+
+/// Pointer input events consumed by interactive glass components.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PointerEvent {
+    Move { x: f32, y: f32 },
+    Down { x: f32, y: f32 },
+    Up { x: f32, y: f32 },
+    Leave,
+}
+
+/// Common hover/press state for interactive controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InteractionState {
+    #[default]
+    Idle,
+    Hovered,
+    Pressed,
+}
+
+#[inline]
+pub(crate) fn finite_or(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() { v } else { fallback }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_rect_hit_test_respects_rounded_corners_and_rejects_nan() {
+        let r = UiRect::new(0.0, 0.0, 100.0, 40.0);
+        assert!(r.hit_test(50.0, 20.0, 20.0));
+        // Corner (1, 1) is outside a r=20 pill corner
+        assert!(!r.hit_test(1.0, 1.0, 20.0));
+        assert!(!r.hit_test(f32::NAN, 20.0, 20.0));
+    }
+
+    #[test]
+    fn ui_rect_scaled_centered_preserves_center() {
+        let r = UiRect::new(10.0, 20.0, 100.0, 40.0);
+        let s = r.scaled_centered(1.2);
+        assert!((s.center()[0] - r.center()[0]).abs() < 1e-4);
+        assert!((s.center()[1] - r.center()[1]).abs() < 1e-4);
+        assert!((s.width - 120.0).abs() < 1e-4);
+    }
+}
