@@ -1,6 +1,8 @@
 //! HLSL runtime compilation and D3D11 pipeline helpers.
 
+use std::collections::HashMap;
 use std::ffi::{CString, c_void};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
@@ -30,12 +32,46 @@ VsOut vs_main(uint id : SV_VertexID) {
 }
 "#;
 
-/// Compiles an HLSL shader entry point into DXBC bytecode.
+#[derive(Hash, PartialEq, Eq)]
+struct ShaderCacheKey {
+    source_hash: u64,
+    source_len: usize,
+    entry: String,
+    target: String,
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+fn dxbc_cache() -> &'static RwLock<HashMap<ShaderCacheKey, Arc<[u8]>>> {
+    static CACHE: OnceLock<RwLock<HashMap<ShaderCacheKey, Arc<[u8]>>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Compiles an HLSL shader entry point into DXBC bytecode, caching results per process.
 pub(crate) fn compile_hlsl(
     source: &str,
     entry: &str,
     target: &str,
-) -> Result<Vec<u8>, CaptureError> {
+) -> Result<Arc<[u8]>, CaptureError> {
+    let key = ShaderCacheKey {
+        source_hash: fnv1a_64(source.as_bytes()),
+        source_len: source.len(),
+        entry: entry.to_string(),
+        target: target.to_string(),
+    };
+    if let Ok(guard) = dxbc_cache().read()
+        && let Some(hit) = guard.get(&key)
+    {
+        return Ok(Arc::clone(hit));
+    }
+
     let entry_c =
         CString::new(entry).map_err(|_| CaptureError::Unsupported("shader entry contains NUL"))?;
     let target_c = CString::new(target)
@@ -81,14 +117,17 @@ pub(crate) fn compile_hlsl(
 
     let blob = code.ok_or(CaptureError::Unsupported("D3DCompile returned null blob"))?;
     // SAFETY: `blob` is a valid ID3DBlob returned by D3DCompile.
-    let bytes = unsafe {
+    let bytes: Arc<[u8]> = unsafe {
         let ptr = blob.GetBufferPointer().cast::<u8>();
         let len = blob.GetBufferSize();
         if ptr.is_null() || len == 0 {
             return Err(CaptureError::Unsupported("D3DCompile returned empty blob"));
         }
-        std::slice::from_raw_parts(ptr, len).to_vec()
+        Arc::from(std::slice::from_raw_parts(ptr, len))
     };
+    if let Ok(mut guard) = dxbc_cache().write() {
+        guard.insert(key, Arc::clone(&bytes));
+    }
     Ok(bytes)
 }
 
@@ -198,9 +237,16 @@ mod tests {
 
     #[test]
     fn fullscreen_vertex_shader_compiles_cleanly() {
-        let bytecode = compile_hlsl(FULLSCREEN_VS_HLSL, "vs_main", "vs_5_0")
+        let a = compile_hlsl(FULLSCREEN_VS_HLSL, "vs_main", "vs_5_0")
             .expect("fullscreen VS should compile");
-        assert!(!bytecode.is_empty());
+        assert!(!a.is_empty());
+    }
+
+    #[test]
+    fn dxbc_cache_returns_same_arc_on_repeat_compile() {
+        let a = compile_hlsl(FULLSCREEN_VS_HLSL, "vs_main", "vs_5_0").expect("first compile");
+        let b = compile_hlsl(FULLSCREEN_VS_HLSL, "vs_main", "vs_5_0").expect("cached compile");
+        assert!(Arc::ptr_eq(&a, &b));
     }
 
     #[test]
