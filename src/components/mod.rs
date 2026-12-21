@@ -4,6 +4,10 @@
 //! emitting [`crate::LensSpec`] and [`crate::GlassShape`] descriptors directly for `vitrum`'s
 //! GPU glass shader.
 
+pub mod button;
+
+pub use button::GlassButton;
+
 use crate::shape::sdf_rounded_box;
 
 /// Window-local rectangle in physical pixels.

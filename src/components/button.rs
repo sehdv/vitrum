@@ -1,0 +1,155 @@
+//! Liquid glass interactive button with spring hover lift, press compression, and rim boost.
+
+use crate::components::{InteractionState, PointerEvent, UiRect, finite_or};
+use crate::lens::LensSpec;
+use crate::spring::Spring1D;
+
+/// Interactive liquid-glass button emitting a dynamic refractive [`LensSpec`].
+#[derive(Debug, Clone)]
+pub struct GlassButton {
+    bounds: UiRect,
+    corner_radius: f32,
+    state: InteractionState,
+    scale: Spring1D,
+    rim_boost: Spring1D,
+}
+
+impl GlassButton {
+    /// Creates a glass button at `bounds` with `corner_radius` (`>= 0`).
+    #[must_use]
+    pub fn new(bounds: UiRect, corner_radius: f32) -> Self {
+        Self {
+            bounds,
+            corner_radius: finite_or(corner_radius, 0.0).max(0.0),
+            state: InteractionState::Idle,
+            scale: Spring1D::new(1.0, 28.0),
+            rim_boost: Spring1D::new(1.0, 24.0),
+        }
+    }
+
+    /// Creates a pill-shaped glass button.
+    #[must_use]
+    pub fn pill(bounds: UiRect) -> Self {
+        Self::new(bounds, 0.5 * bounds.width.min(bounds.height))
+    }
+
+    /// Processes a [`PointerEvent`]. Returns `true` when the button is clicked (released inside).
+    pub fn on_pointer(&mut self, event: PointerEvent) -> bool {
+        let mut clicked = false;
+        match event {
+            PointerEvent::Move { x, y } => {
+                let inside = self.bounds.hit_test(x, y, self.corner_radius);
+                self.state = match (self.state, inside) {
+                    (InteractionState::Pressed, _) => InteractionState::Pressed,
+                    (_, true) => InteractionState::Hovered,
+                    (_, false) => InteractionState::Idle,
+                };
+            }
+            PointerEvent::Down { x, y } => {
+                if self.bounds.hit_test(x, y, self.corner_radius) {
+                    self.state = InteractionState::Pressed;
+                }
+            }
+            PointerEvent::Up { x, y } => {
+                let inside = self.bounds.hit_test(x, y, self.corner_radius);
+                if self.state == InteractionState::Pressed && inside {
+                    clicked = true;
+                }
+                self.state = if inside {
+                    InteractionState::Hovered
+                } else {
+                    InteractionState::Idle
+                };
+            }
+            PointerEvent::Leave => {
+                self.state = InteractionState::Idle;
+            }
+        }
+        self.sync_targets();
+        clicked
+    }
+
+    /// Advances spring animations by `dt_secs`. Returns `true` while still animating.
+    pub fn step(&mut self, dt_secs: f32) -> bool {
+        let a = self.scale.step(dt_secs);
+        let b = self.rim_boost.step(dt_secs);
+        a || b
+    }
+
+    /// Returns the current [`InteractionState`].
+    #[must_use]
+    pub fn state(&self) -> InteractionState {
+        self.state
+    }
+
+    /// Produces a GPU-ready [`LensSpec`] reflecting the current hover/press spring state.
+    #[must_use]
+    pub fn lens_spec(&self) -> LensSpec {
+        let r = self.bounds.scaled_centered(self.scale.value);
+        LensSpec {
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            height: r.height,
+            corner_radius: (self.corner_radius * self.scale.value).min(0.5 * r.width.min(r.height)),
+            opacity: 1.0,
+            refraction_boost: match self.state {
+                InteractionState::Idle => 1.15,
+                InteractionState::Hovered => 1.35,
+                InteractionState::Pressed => 1.50,
+            },
+            rim_boost: self.rim_boost.value,
+        }
+    }
+
+    fn sync_targets(&mut self) {
+        match self.state {
+            InteractionState::Idle => {
+                self.scale.set_target(1.0);
+                self.rim_boost.set_target(1.0);
+            }
+            InteractionState::Hovered => {
+                self.scale.set_target(1.04);
+                self.rim_boost.set_target(1.45);
+            }
+            InteractionState::Pressed => {
+                self.scale.set_target(0.95);
+                self.rim_boost.set_target(1.75);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glass_button_lifts_on_hover_compresses_on_press_and_fires_click() {
+        let mut btn = GlassButton::pill(UiRect::new(10.0, 10.0, 120.0, 40.0));
+        assert!(!btn.on_pointer(PointerEvent::Move { x: 60.0, y: 30.0 }));
+        assert_eq!(btn.state(), InteractionState::Hovered);
+        for _ in 0..60 {
+            btn.step(1.0 / 60.0);
+        }
+        assert!(btn.lens_spec().width > 123.0);
+
+        assert!(!btn.on_pointer(PointerEvent::Down { x: 60.0, y: 30.0 }));
+        assert_eq!(btn.state(), InteractionState::Pressed);
+        for _ in 0..60 {
+            btn.step(1.0 / 60.0);
+        }
+        assert!(btn.lens_spec().width < 116.0);
+
+        assert!(btn.on_pointer(PointerEvent::Up { x: 60.0, y: 30.0 }));
+        assert_eq!(btn.state(), InteractionState::Hovered);
+    }
+
+    #[test]
+    fn glass_button_cancels_click_when_released_outside() {
+        let mut btn = GlassButton::pill(UiRect::new(0.0, 0.0, 100.0, 40.0));
+        assert!(!btn.on_pointer(PointerEvent::Down { x: 50.0, y: 20.0 }));
+        assert!(!btn.on_pointer(PointerEvent::Up { x: 200.0, y: 20.0 }));
+        assert_eq!(btn.state(), InteractionState::Idle);
+    }
+}
