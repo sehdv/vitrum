@@ -29,8 +29,9 @@ impl GlassRangeSlider {
         let min_gap = finite_or(min_gap, 0.05).clamp(0.0, 0.9);
         let a = finite_or(low, 0.2).clamp(0.0, 1.0);
         let b = finite_or(high, 0.8).clamp(0.0, 1.0);
-        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-        let hi = hi.max((lo + min_gap).min(1.0));
+        let (raw_lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        let lo = raw_lo.min(1.0 - min_gap);
+        let hi = hi.max(lo + min_gap).min(1.0);
         Self {
             track,
             low: lo,
@@ -168,5 +169,13 @@ mod tests {
         s.step(0.15);
         let [l0, l1] = s.thumb_lenses();
         assert!(l0.x < l1.x);
+    }
+
+    #[test]
+    fn range_slider_enforces_min_gap_when_initialized_near_upper_bound() {
+        let s = GlassRangeSlider::new(UiRect::new(0.0, 10.0, 200.0, 8.0), 0.96, 0.99, 0.1);
+        let (lo, hi) = s.range();
+        assert!((hi - lo) >= 0.1 - 1e-5);
+        assert!((hi - 1.0).abs() < 1e-5);
     }
 }
