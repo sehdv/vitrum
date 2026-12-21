@@ -50,7 +50,7 @@ impl GlassRangeSlider {
                 if !self.hit_track(x, y) {
                     return None;
                 }
-                let t = self.x_to_t(x);
+                let t = self.x_to_t(x)?;
                 let d_low = (t - self.low).abs();
                 let d_high = (t - self.high).abs();
                 self.dragging = Some(if d_low <= d_high {
@@ -62,7 +62,8 @@ impl GlassRangeSlider {
             }
             PointerEvent::Move { x, .. } => {
                 self.dragging?;
-                Some(self.apply_drag(self.x_to_t(x)))
+                let t = self.x_to_t(x)?;
+                Some(self.apply_drag(t))
             }
             PointerEvent::Up { .. } | PointerEvent::Leave => {
                 self.dragging = None;
@@ -130,11 +131,11 @@ impl GlassRangeSlider {
         }
     }
 
-    fn x_to_t(&self, x: f32) -> f32 {
+    fn x_to_t(&self, x: f32) -> Option<f32> {
         if !x.is_finite() || self.track.width <= 0.0 {
-            return 0.0;
+            return None;
         }
-        ((x - self.track.x) / self.track.width).clamp(0.0, 1.0)
+        Some(((x - self.track.x) / self.track.width).clamp(0.0, 1.0))
     }
 
     fn hit_track(&self, x: f32, y: f32) -> bool {
