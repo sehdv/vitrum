@@ -28,6 +28,14 @@ pub enum GlassPreset {
     Acrylic,
     /// Soft light frosted glass tuned for readable dark text in Light Mode.
     LightFrost,
+    /// Luminous spatial-OS crystal glass with crisp rim highlights and adaptive tone.
+    VisionGlass,
+    /// Ultra-dark smoky midnight glass optimized for OLED-like terminal clarity.
+    MidnightSmoke,
+    /// Cool emerald-cyan tinted iridescent aurora liquid glass.
+    Aurora,
+    /// Subtle warm amber frosted glass reducing harsh blue light glare.
+    WarmAmber,
 }
 
 /// User-facing optical parameters controlling the glass shader.
@@ -133,6 +141,50 @@ impl LookParams {
                 grain: 0.03,
                 tint_color: None,
                 tone: ToneMode::Light,
+            },
+            GlassPreset::VisionGlass => Self {
+                frost: 0.26,
+                tint: 0.24,
+                refraction: 0.78,
+                dispersion: 0.48,
+                saturation: 1.24,
+                rim_light: 0.74,
+                grain: 0.01,
+                tint_color: None,
+                tone: ToneMode::Auto,
+            },
+            GlassPreset::MidnightSmoke => Self {
+                frost: 0.48,
+                tint: 0.72,
+                refraction: 0.28,
+                dispersion: 0.14,
+                saturation: 1.06,
+                rim_light: 0.34,
+                grain: 0.03,
+                tint_color: Some([0.03, 0.04, 0.06]),
+                tone: ToneMode::Dark,
+            },
+            GlassPreset::Aurora => Self {
+                frost: 0.34,
+                tint: 0.28,
+                refraction: 0.68,
+                dispersion: 0.58,
+                saturation: 1.32,
+                rim_light: 0.66,
+                grain: 0.02,
+                tint_color: Some([0.07, 0.22, 0.26]),
+                tone: ToneMode::Dark,
+            },
+            GlassPreset::WarmAmber => Self {
+                frost: 0.62,
+                tint: 0.34,
+                refraction: 0.36,
+                dispersion: 0.20,
+                saturation: 1.14,
+                rim_light: 0.46,
+                grain: 0.04,
+                tint_color: Some([0.22, 0.14, 0.07]),
+                tone: ToneMode::Dark,
             },
         }
     }
@@ -245,6 +297,10 @@ mod tests {
             GlassPreset::Obsidian,
             GlassPreset::Acrylic,
             GlassPreset::LightFrost,
+            GlassPreset::VisionGlass,
+            GlassPreset::MidnightSmoke,
+            GlassPreset::Aurora,
+            GlassPreset::WarmAmber,
         ] {
             let r = LookParams::from_preset(preset).resolve(0.5);
             assert!((0.0..=1.0).contains(&r.frost));

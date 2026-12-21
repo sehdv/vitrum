@@ -46,6 +46,22 @@ impl PresetRegistry {
             "light_frost".into(),
             LookParams::from_preset(GlassPreset::LightFrost),
         );
+        presets.insert(
+            "vision_glass".into(),
+            LookParams::from_preset(GlassPreset::VisionGlass),
+        );
+        presets.insert(
+            "midnight_smoke".into(),
+            LookParams::from_preset(GlassPreset::MidnightSmoke),
+        );
+        presets.insert(
+            "aurora".into(),
+            LookParams::from_preset(GlassPreset::Aurora),
+        );
+        presets.insert(
+            "warm_amber".into(),
+            LookParams::from_preset(GlassPreset::WarmAmber),
+        );
         Self { presets }
     }
 
@@ -82,7 +98,7 @@ mod tests {
     #[test]
     fn preset_registry_loads_builtins_and_custom_config_presets() {
         let mut reg = PresetRegistry::with_builtins();
-        assert_eq!(reg.names().len(), 6);
+        assert_eq!(reg.names().len(), 10);
         assert_eq!(
             reg.get("LIQUID"),
             Some(LookParams::from_preset(GlassPreset::Liquid))
@@ -91,5 +107,14 @@ mod tests {
         reg.register_from_config("midnight", "preset = \"obsidian\"\nfrost = 0.90\n");
         let midnight = reg.get("midnight").expect("custom preset");
         assert!((midnight.frost - 0.90).abs() < 1e-4);
+    }
+
+    #[test]
+    fn curated_m12_presets_are_registered_and_distinguishable() {
+        let reg = PresetRegistry::with_builtins();
+        for name in ["vision_glass", "midnight_smoke", "aurora", "warm_amber"] {
+            assert!(reg.get(name).is_some(), "missing preset {name}");
+        }
+        assert_ne!(reg.get("vision_glass"), reg.get("midnight_smoke"));
     }
 }

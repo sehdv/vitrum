@@ -157,6 +157,19 @@ float3 apply_saturation(float3 c, float sat) {
     return saturate(lerp(float3(luma, luma, luma), c, sat));
 }
 
+// Schlick Fresnel grazing reflectance (dielectric glass F0 = 0.04 for IOR ~ 1.5).
+float fresnel_schlick(float cos_theta) {
+    float c = saturate(cos_theta);
+    return 0.04 + 0.96 * pow(1.0 - c, 5.0);
+}
+
+// Beer-Lambert volumetric edge absorption along curved squircle/pill bevels.
+float3 beer_lambert_absorb(float3 col, float3 tint_rgb, float tint_alpha, float edge_t) {
+    float3 absorption = max(float3(1.0, 1.0, 1.0) - tint_rgb, float3(0.05, 0.05, 0.05));
+    float optical_depth = edge_t * tint_alpha * 0.85;
+    return col * exp(-absorption * optical_depth);
+}
+
 float3 shade_refract(
     float2 local_uv,
     float2 inv_win,
@@ -223,15 +236,20 @@ float4 ps_glass(PsIn i) : SV_Target {
         float3 col = shade_refract(
             i.uv, inv_win, n, d, shape_params.z, frost, refraction, dispersion
         );
+        float edge_t = saturate(1.0 + d / max(shape_params.z, 1.0));
+        float ndotv = saturate(1.0 - edge_t * 0.78);
+        float fresnel = fresnel_schlick(ndotv);
+        col = beer_lambert_absorb(col, tint_rgb_and_time.xyz, tint_alpha, edge_t);
         col = apply_saturation(col, saturation);
         col = lerp(col, tint_rgb_and_time.xyz, tint_alpha);
 
-        // Directional top-left specular rim + crisp 1.5px Fresnel edge stroke.
+        // Directional top-left specular rim + Schlick Fresnel & inner total-internal-reflection glow.
         float rim_band = smoothstep(-2.2, 0.0, d) * smoothstep(0.8, -0.4, d);
         float bevel_glow = smoothstep(-shape_params.z * 0.65, 0.0, d);
+        float inner_glow = pow(1.0 - ndotv, 3.0) * 0.22;
         float dir_light = saturate(dot(n, normalize(float2(-0.55, -0.83))) * 0.5 + 0.5);
-        float spec = (rim_band * (0.45 + 0.55 * dir_light) + bevel_glow * 0.10 * dir_light) * rim_light;
-        float3 spec_color = lerp(float3(1.0, 1.0, 1.0), float3(1.0, 1.0, 1.0), light_weight);
+        float spec = (rim_band * (0.45 + 0.55 * dir_light) + (bevel_glow * 0.10 + inner_glow) * dir_light + fresnel * 0.14) * rim_light;
+        float3 spec_color = float3(1.0, 1.0, 1.0);
         col = saturate(col + spec_color * spec * lerp(0.55, 0.80, light_weight));
 
         // Interactive cursor specular sheen near the pointer.
@@ -279,12 +297,17 @@ float4 ps_glass(PsIn i) : SV_Target {
                     saturate(refraction * lens.params.z),
                     saturate(dispersion * 1.15)
                 );
+                float l_edge = saturate(1.0 + ld / max(l_bevel, 1.0));
+                float l_ndotv = saturate(1.0 - l_edge * 0.80);
+                float l_fresnel = fresnel_schlick(l_ndotv);
+                l_col = beer_lambert_absorb(l_col, tint_rgb_and_time.xyz, tint_alpha * 0.55, l_edge);
                 l_col = apply_saturation(l_col, saturation * 1.05);
                 l_col = lerp(l_col, tint_rgb_and_time.xyz, tint_alpha * 0.55);
 
                 float l_rim = smoothstep(-2.0, 0.0, ld) * smoothstep(0.75, -0.35, ld);
+                float l_inner = pow(1.0 - l_ndotv, 3.0) * 0.20;
                 float l_dir = saturate(dot(ln, normalize(float2(-0.5, -0.86))) * 0.5 + 0.5);
-                float l_spec = (l_rim * (0.55 + 0.45 * l_dir) + 0.06) * rim_light * lens.params.w;
+                float l_spec = (l_rim * (0.55 + 0.45 * l_dir) + l_inner + l_fresnel * 0.16 + 0.06) * rim_light * lens.params.w;
                 l_col = saturate(l_col + float3(1.0, 1.0, 1.0) * l_spec * 0.65);
 
                 col = lerp(col, l_col, l_alpha);
