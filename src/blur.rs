@@ -522,4 +522,87 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn smallest_mip_returns_populated_level_for_every_pass_count() {
+        let ctx = D3dContext::new().expect("D3D11 device");
+        let w = 64u32;
+        let h = 64u32;
+        let pixels = vec![220u8; (w * h * 4) as usize];
+
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: pixels.as_ptr().cast(),
+            SysMemPitch: w * 4,
+            SysMemSlicePitch: 0,
+        };
+        let mut src_tex = None;
+        // SAFETY: `pixels` holds `w * h * 4` BGRA bytes matching `desc` and `init`.
+        unsafe {
+            ctx.device
+                .CreateTexture2D(&desc, Some(&init), Some(&mut src_tex))
+        }
+        .expect("create source texture");
+        let src_tex = src_tex.expect("non-null source texture");
+
+        let mut src_srv = None;
+        // SAFETY: `src_tex` has `D3D11_BIND_SHADER_RESOURCE`.
+        unsafe {
+            ctx.device
+                .CreateShaderResourceView(&src_tex, None, Some(&mut src_srv))
+        }
+        .expect("create source SRV");
+        let src_srv = src_srv.expect("non-null source SRV");
+
+        for passes in 1..=MAX_BLUR_LEVELS {
+            let mut pyramid = BlurPyramid::new(&ctx.device).expect("create blur pyramid");
+            let _ = pyramid
+                .run(
+                    &ctx.device,
+                    &ctx.context,
+                    &src_srv,
+                    (w, h),
+                    [0.0, 0.0, 1.0, 1.0],
+                    (w, h),
+                    passes,
+                    1.0,
+                )
+                .expect("run blur pyramid");
+
+            let (mip_tex, (mw, mh)) = pyramid
+                .smallest_mip()
+                .expect("smallest_mip must be Some after run()");
+            let out = ctx
+                .readback_region_bgra(
+                    mip_tex,
+                    TextureRegion {
+                        x: 0,
+                        y: 0,
+                        width: mw.min(4),
+                        height: mh.min(4),
+                    },
+                )
+                .expect("readback smallest mip");
+            assert!(
+                out[0] > 180 && out[1] > 180 && out[2] > 180,
+                "passes={passes}: smallest_mip() returned unwritten/corrupt mip {:?} (dim={}x{})",
+                &out[..4],
+                mw,
+                mh
+            );
+        }
+    }
 }
