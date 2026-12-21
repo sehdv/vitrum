@@ -34,11 +34,11 @@ impl GlassCheckbox {
 
     /// Processes a pointer event; returns `true` when toggled.
     pub fn on_pointer(&mut self, event: PointerEvent) -> bool {
-        if let PointerEvent::Up { x, y } = event {
-            if self.bounds.hit_test(x, y, 6.0) {
-                self.toggle();
-                return true;
-            }
+        if let PointerEvent::Up { x, y } = event
+            && self.bounds.hit_test(x, y, 6.0)
+        {
+            self.toggle();
+            return true;
         }
         false
     }
@@ -84,6 +84,15 @@ mod tests {
         let mut cb = GlassCheckbox::new(UiRect::new(0.0, 0.0, 22.0, 22.0), false);
         assert!(!cb.is_checked());
         cb.toggle();
+        assert!(cb.is_checked());
+    }
+
+    #[test]
+    fn checkbox_up_toggles_inside_and_ignores_outside() {
+        let mut cb = GlassCheckbox::new(UiRect::new(0.0, 0.0, 22.0, 22.0), false);
+        assert!(!cb.on_pointer(PointerEvent::Up { x: 100.0, y: 100.0 }));
+        assert!(!cb.is_checked());
+        assert!(cb.on_pointer(PointerEvent::Up { x: 10.0, y: 10.0 }));
         assert!(cb.is_checked());
     }
 }
