@@ -4,14 +4,15 @@
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
 
 use crate::blur::BlurPyramid;
 use crate::d3d::SrvCache;
 use crate::dcomp::DirectCompPresenter;
 use crate::dirty::{DEFAULT_BLUR_HALO_PX, dirty_regions_intersect_window, union_window_dirty_rect};
-use crate::frame_bounds::{visible_frame_inset, visible_window_bounds};
+use crate::frame_bounds::visible_window_bounds;
 use crate::glass_shader::{GlassConstants, GlassPipeline};
 use crate::gpu_timer::GpuTimer;
 use crate::lens::{LensBank, LensSpec};
@@ -78,7 +79,7 @@ impl GlassRenderer {
             capture_config.excluded_windows.push(hwnd);
         }
         let capture = MonitorCapture::start_for_window(Some(hwnd), capture_config)?;
-        let win_rect = query_window_rect(hwnd)?;
+        let win_rect = query_client_screen_rect(hwnd)?;
         let device = capture.device();
         let dcomp = DirectCompPresenter::new(device, hwnd, win_rect.width(), win_rect.height())?;
         let gpu_timer = GpuTimer::new(device)?;
@@ -215,7 +216,7 @@ impl GlassRenderer {
         self.last_tick = now;
 
         let animating = self.lenses.step(dt);
-        let win_rect = query_window_rect(self.hwnd)?;
+        let win_rect = query_client_screen_rect(self.hwnd)?;
         let bounds_changed = self.last_window_rect != Some(win_rect);
 
         let mut got_new_frame = false;
@@ -298,35 +299,7 @@ impl GlassRenderer {
             srv.clone()
         };
 
-        // Align FullWindow glass corners & Fresnel rim to visible DWM bounds (stripping 7px resize margins).
-        let aligned_shape = match self.options.shape {
-            GlassShape::FullWindow {
-                corner_radius_px,
-                corner_style,
-            } => {
-                let inset = visible_window_bounds(self.hwnd)
-                    .map(|ext| visible_frame_inset(win_rect, ext))
-                    .unwrap_or([0.0; 4]);
-                if inset.iter().any(|&v| v > 0.0) {
-                    GlassShape::RoundedRect {
-                        x: inset[0],
-                        y: inset[1],
-                        width: (win_w as f32 - inset[0] - inset[2]).max(1.0),
-                        height: (win_h as f32 - inset[1] - inset[3]).max(1.0),
-                        corner_radius_px,
-                        corner_style,
-                    }
-                } else {
-                    GlassShape::FullWindow {
-                        corner_radius_px,
-                        corner_style,
-                    }
-                }
-            }
-            other => other,
-        };
-
-        let resolved_shape = aligned_shape.resolve(win_w, win_h);
+        let resolved_shape = self.options.shape.resolve(win_w, win_h);
         let (gpu_lenses, lens_count) = self.lenses.pack_gpu();
         let constants = GlassConstants::build(
             self.dcomp.size(),
@@ -362,11 +335,49 @@ impl GlassRenderer {
     }
 }
 
-fn query_window_rect(hwnd: Hwnd) -> Result<ScreenRect, CaptureError> {
+fn client_rect_to_screen_rect(
+    origin_x: i32,
+    origin_y: i32,
+    width: i32,
+    height: i32,
+) -> Option<ScreenRect> {
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    Some(ScreenRect {
+        left: origin_x,
+        top: origin_y,
+        right: origin_x.saturating_add(width),
+        bottom: origin_y.saturating_add(height),
+    })
+}
+
+fn query_client_screen_rect(hwnd: Hwnd) -> Result<ScreenRect, CaptureError> {
+    let raw = HWND(hwnd.0 as *mut c_void);
+    let mut client = RECT::default();
+    let mut origin = POINT { x: 0, y: 0 };
+    // SAFETY: `hwnd` is the attached window handle; both structs are stack-allocated out params.
+    let client_ok = unsafe {
+        GetClientRect(raw, &mut client).is_ok() && ClientToScreen(raw, &mut origin).as_bool()
+    };
+    if client_ok
+        && let Some(rect) = client_rect_to_screen_rect(
+            origin.x,
+            origin.y,
+            client.right - client.left,
+            client.bottom - client.top,
+        )
+    {
+        return Ok(rect);
+    }
+
+    if let Ok(ext) = visible_window_bounds(hwnd) {
+        return Ok(ext);
+    }
+
     let mut rc = RECT::default();
     // SAFETY: `hwnd` is the attached window handle.
-    unsafe { GetWindowRect(HWND(hwnd.0 as *mut c_void), &mut rc) }
-        .map_err(|e| CaptureError::win("GetWindowRect", e))?;
+    unsafe { GetWindowRect(raw, &mut rc) }.map_err(|e| CaptureError::win("GetWindowRect", e))?;
     Ok(ScreenRect {
         left: rc.left,
         top: rc.top,
@@ -384,5 +395,18 @@ mod tests {
         let opts = GlassOptions::default();
         assert_eq!(opts.look, LookParams::from_preset(GlassPreset::Liquid));
         assert!(opts.cursor_sheen > 0.0 && opts.cursor_sheen <= 1.0);
+    }
+
+    #[test]
+    fn client_rect_to_screen_rect_handles_negative_origins_and_empty_bounds() {
+        assert_eq!(client_rect_to_screen_rect(100, 200, 0, 500), None);
+        assert_eq!(client_rect_to_screen_rect(100, 200, 500, -1), None);
+        let rect = client_rect_to_screen_rect(-1920, -24, 1280, 720).expect("valid client rect");
+        assert_eq!(rect.left, -1920);
+        assert_eq!(rect.top, -24);
+        assert_eq!(rect.right, -640);
+        assert_eq!(rect.bottom, 696);
+        assert_eq!(rect.width(), 1280);
+        assert_eq!(rect.height(), 720);
     }
 }
