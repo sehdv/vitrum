@@ -78,6 +78,10 @@ fn parse_preset(name: &str) -> Option<GlassPreset> {
         "obsidian" => Some(GlassPreset::Obsidian),
         "acrylic" => Some(GlassPreset::Acrylic),
         "light_frost" | "lightfrost" => Some(GlassPreset::LightFrost),
+        "vision_glass" | "visionglass" => Some(GlassPreset::VisionGlass),
+        "midnight_smoke" | "midnightsmoke" => Some(GlassPreset::MidnightSmoke),
+        "aurora" => Some(GlassPreset::Aurora),
+        "warm_amber" | "warmamber" => Some(GlassPreset::WarmAmber),
         _ => None,
     }
 }
