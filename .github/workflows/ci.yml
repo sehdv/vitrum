@@ -131,7 +131,7 @@ jobs:
         run: "cargo test --lib presenter::"
       - name: Rust tests - wgc capture
         if: hashFiles('Cargo.toml') != ''
-        run: "cargo test --lib wgc::"
+        run: "cargo test --lib wgc:: && cargo test --lib dirty::"
       - name: Rust tests - integration
         if: hashFiles('Cargo.toml') != ''
         run: cargo test --tests

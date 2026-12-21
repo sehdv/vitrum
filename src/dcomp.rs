@@ -284,6 +284,23 @@ impl DirectCompPresenter {
         hr.ok()
             .map_err(|e| CaptureError::win("IDXGISwapChain1::Present", e))
     }
+
+    /// Hints to D3D11/DXGI that the presented swapchain backbuffer contents can be discarded,
+    /// avoiding tile/compression read-back bandwidth on the next frame.
+    pub(crate) fn discard_backbuffer(
+        &self,
+        context: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+    ) {
+        if let Some(rtv) = self.rtv.as_ref()
+            && let Ok(ctx1) =
+                context.cast::<windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext1>()
+        {
+            // SAFETY: `rtv` is an active default-usage swap chain render target view.
+            unsafe {
+                ctx1.DiscardView(rtv);
+            }
+        }
+    }
 }
 
 impl Drop for DirectCompPresenter {

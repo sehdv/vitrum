@@ -10,6 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 use crate::blur::BlurPyramid;
 use crate::d3d::SrvCache;
 use crate::dcomp::DirectCompPresenter;
+use crate::dirty::{DEFAULT_BLUR_HALO_PX, dirty_regions_intersect_window, union_window_dirty_rect};
 use crate::frame_bounds::{visible_frame_inset, visible_window_bounds};
 use crate::glass_shader::{GlassConstants, GlassPipeline};
 use crate::gpu_timer::GpuTimer;
@@ -60,6 +61,7 @@ pub struct GlassRenderer {
     cursor_px: Option<[f32; 2]>,
     last_frame: Option<CapturedFrame>,
     last_window_rect: Option<ScreenRect>,
+    has_rendered_once: bool,
     dirty: bool,
     started_at: Instant,
     last_tick: Instant,
@@ -98,6 +100,7 @@ impl GlassRenderer {
             cursor_px: None,
             last_frame: None,
             last_window_rect: None,
+            has_rendered_once: false,
             dirty: true,
             started_at: now,
             last_tick: now,
@@ -234,6 +237,31 @@ impl GlassRenderer {
             return Ok(false);
         };
 
+        let static_layout = !bounds_changed && !self.dirty && !animating && self.has_rendered_once;
+        if got_new_frame
+            && static_layout
+            && !dirty_regions_intersect_window(
+                frame.dirty_regions(),
+                win_rect,
+                frame.monitor_rect(),
+                (frame.width(), frame.height()),
+                DEFAULT_BLUR_HALO_PX,
+            )
+        {
+            return Ok(false);
+        }
+        let present_dirty_rect = if got_new_frame && static_layout {
+            union_window_dirty_rect(
+                frame.dirty_regions(),
+                win_rect,
+                frame.monitor_rect(),
+                (frame.width(), frame.height()),
+                DEFAULT_BLUR_HALO_PX,
+            )
+        } else {
+            None
+        };
+
         let win_w = win_rect.width().max(1);
         let win_h = win_rect.height().max(1);
         let device = self.capture.device().clone();
@@ -314,6 +342,7 @@ impl GlassRenderer {
         );
 
         let rtv = self.dcomp.backbuffer_rtv()?;
+        self.dcomp.discard_backbuffer(&context);
         self.glass.draw(
             &context,
             rtv,
@@ -324,9 +353,10 @@ impl GlassRenderer {
         )?;
         self.gpu_timer.end(&context);
         let _ = self.gpu_timer.try_poll(&context);
-        self.dcomp.present()?;
+        self.dcomp.present_dirty(present_dirty_rect)?;
 
         self.last_window_rect = Some(win_rect);
+        self.has_rendered_once = true;
         self.dirty = false;
         Ok(true)
     }

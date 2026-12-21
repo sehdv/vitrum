@@ -243,14 +243,16 @@ float4 ps_glass(PsIn i) : SV_Target {
         col = apply_saturation(col, saturation);
         col = lerp(col, tint_rgb_and_time.xyz, tint_alpha);
 
-        // Directional top-left specular rim + Schlick Fresnel & inner total-internal-reflection glow.
+        // Directional top-left warm key + subtle bottom-right cool bounce rim + Schlick Fresnel.
         float rim_band = smoothstep(-2.2, 0.0, d) * smoothstep(0.8, -0.4, d);
         float bevel_glow = smoothstep(-shape_params.z * 0.65, 0.0, d);
         float inner_glow = pow(1.0 - ndotv, 3.0) * 0.22;
-        float dir_light = saturate(dot(n, normalize(float2(-0.55, -0.83))) * 0.5 + 0.5);
-        float spec = (rim_band * (0.45 + 0.55 * dir_light) + (bevel_glow * 0.10 + inner_glow) * dir_light + fresnel * 0.14) * rim_light;
-        float3 spec_color = float3(1.0, 1.0, 1.0);
-        col = saturate(col + spec_color * spec * lerp(0.55, 0.80, light_weight));
+        float dir_key = saturate(dot(n, normalize(float2(-0.55, -0.83))) * 0.5 + 0.5);
+        float dir_bounce = saturate(dot(n, normalize(float2(0.55, 0.83))) * 0.5 + 0.5);
+        float spec = (rim_band * (0.45 + 0.55 * dir_key) + (bevel_glow * 0.10 + inner_glow) * dir_key + fresnel * 0.14) * rim_light;
+        float bounce_spec = (rim_band * 0.22 + inner_glow * 0.35) * dir_bounce * rim_light;
+        float3 spec_color = float3(1.0, 0.99, 0.97) * spec + float3(0.86, 0.94, 1.0) * bounce_spec;
+        col = saturate(col + spec_color * lerp(0.55, 0.80, light_weight));
 
         // Interactive cursor specular sheen near the pointer.
         if (shape_params.w > 0.001) {

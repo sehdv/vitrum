@@ -4,10 +4,11 @@ use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC,
     D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
-    ID3D11PixelShader, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
-    ID3D11Texture2D, ID3D11VertexShader,
+    ID3D11DeviceContext1, ID3D11PixelShader, ID3D11RenderTargetView, ID3D11SamplerState,
+    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows_core::Interface;
 
 use crate::hlsl_sources::KAWASE_HLSL;
 use crate::shader::{
@@ -167,6 +168,7 @@ impl BlurPyramid {
         self.ensure_levels(device, target_size.0, target_size.1)?;
         let depth = passes.clamp(1, self.levels.len());
         let offset = sanitize_blur_offset(offset);
+        let ctx1 = context.cast::<ID3D11DeviceContext1>().ok();
 
         // SAFETY: Setting pipeline shaders, sampler, cbuffer, and triangle-list topology.
         unsafe {
@@ -192,7 +194,13 @@ impl BlurPyramid {
                 _pad: 0.0,
             };
             update_constant_buffer(context, &self.cbuffer, &params)?;
-            draw_pass(context, &self.ps_down, in_srv, &self.levels[i]);
+            draw_pass(
+                context,
+                ctx1.as_ref(),
+                &self.ps_down,
+                in_srv,
+                &self.levels[i],
+            );
         }
 
         // Upsample chain: level[depth - 1] -> ... -> level[0]
@@ -206,7 +214,7 @@ impl BlurPyramid {
                 _pad: 0.0,
             };
             update_constant_buffer(context, &self.cbuffer, &params)?;
-            draw_pass(context, &self.ps_up, &src.srv, dst);
+            draw_pass(context, ctx1.as_ref(), &self.ps_up, &src.srv, dst);
         }
 
         self.last_depth = depth;
@@ -237,6 +245,7 @@ fn sanitize_blur_offset(offset: f32) -> f32 {
 
 fn draw_pass(
     context: &ID3D11DeviceContext,
+    ctx1: Option<&ID3D11DeviceContext1>,
     ps: &ID3D11PixelShader,
     src_srv: &ID3D11ShaderResourceView,
     dst: &MipLevel,
@@ -250,9 +259,13 @@ fn draw_pass(
         MaxDepth: 1.0,
     };
     let unbind_srv: [Option<ID3D11ShaderResourceView>; 1] = [None];
-    // SAFETY: `dst.rtv` and `src_srv` are distinct live views on this D3D11 device; we unbind
-    // SRV slot 0 immediately after drawing so the next pass never hazards on RTV/SRV aliasing.
+    // SAFETY: Discarding the stale mip RTV avoids unnecessary tile loads before full-screen draw;
+    // `dst.rtv` and `src_srv` are distinct live views on this D3D11 device, and SRV slot 0 is
+    // unbound immediately after drawing to prevent RTV/SRV aliasing hazards.
     unsafe {
+        if let Some(c1) = ctx1 {
+            c1.DiscardView(&dst.rtv);
+        }
         context.RSSetViewports(Some(&[vp]));
         context.OMSetRenderTargets(Some(&[Some(dst.rtv.clone())]), None);
         context.PSSetShader(ps, None);
