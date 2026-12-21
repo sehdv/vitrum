@@ -59,13 +59,13 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Rust tests - types & geometry
         if: hashFiles('Cargo.toml') != ''
-        run: cargo test --lib types::
+        run: "cargo test --lib types::"
       - name: Rust tests - d3d readback
         if: hashFiles('Cargo.toml') != ''
-        run: cargo test --lib d3d::
+        run: "cargo test --lib d3d::"
       - name: Rust tests - wgc capture
         if: hashFiles('Cargo.toml') != ''
-        run: cargo test --lib wgc::
+        run: "cargo test --lib wgc::"
       - name: Rust tests - integration
         if: hashFiles('Cargo.toml') != ''
         run: cargo test --tests
