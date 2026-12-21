@@ -107,6 +107,7 @@ impl GlassStatusBar {
                 opacity: i.hover.value.clamp(0.0, 1.0),
                 refraction_boost: 1.0 + 0.35 * i.hover.value,
                 rim_boost: 1.0 + 0.45 * i.hover.value,
+                tint_rgba: [0.0, 0.0, 0.0, 0.0],
             })
             .collect()
     }

@@ -128,6 +128,7 @@ impl GlassRangeSlider {
             opacity: 1.0,
             refraction_boost: if active { 1.75 } else { 1.3 },
             rim_boost: if active { 1.8 } else { 1.35 },
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
         }
     }
 

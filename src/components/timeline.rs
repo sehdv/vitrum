@@ -107,6 +107,7 @@ impl GlassTimeline {
             opacity: 1.0,
             refraction_boost: if self.dragging { 1.7 } else { 1.3 },
             rim_boost: if self.dragging { 1.8 } else { 1.4 },
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
         }
     }
 

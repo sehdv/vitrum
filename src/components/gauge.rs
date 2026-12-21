@@ -77,6 +77,7 @@ impl GlassGauge {
             opacity: 1.0,
             refraction_boost: 1.2 + 0.35 * load,
             rim_boost: 1.25 + 0.45 * load,
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
         }
     }
 }

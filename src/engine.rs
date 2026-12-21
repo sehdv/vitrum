@@ -38,6 +38,11 @@ enum EngineCmd {
         slot: usize,
         spec: Option<LensSpec>,
     },
+    SetLensSnapped {
+        hwnd: Hwnd,
+        slot: usize,
+        spec: Option<LensSpec>,
+    },
     SetCursor {
         hwnd: Hwnd,
         cursor_px: Option<[f32; 2]>,
@@ -128,6 +133,11 @@ impl GlassEngine {
     /// Sets or fades out a dynamic refractive glass lens on `hwnd`.
     pub fn set_lens(&self, hwnd: Hwnd, slot: usize, spec: Option<LensSpec>) {
         let _ = self.tx.send(EngineCmd::SetLens { hwnd, slot, spec });
+    }
+
+    /// Snaps a dynamic refractive lens (`slot` in `0..MAX_LENSES`) immediately without spring lag.
+    pub fn set_lens_snapped(&self, hwnd: Hwnd, slot: usize, spec: Option<LensSpec>) {
+        let _ = self.tx.send(EngineCmd::SetLensSnapped { hwnd, slot, spec });
     }
 
     /// Updates window-local cursor coordinates (in physical pixels) for interactive rim sheen.
@@ -590,6 +600,14 @@ fn handle_cmd(
                 && let Some(renderer) = win.renderer.as_mut()
             {
                 renderer.set_lens(slot, spec);
+            }
+            true
+        }
+        EngineCmd::SetLensSnapped { hwnd, slot, spec } => {
+            if let Some(win) = windows.get_mut(&hwnd)
+                && let Some(renderer) = win.renderer.as_mut()
+            {
+                renderer.set_lens_snapped(slot, spec);
             }
             true
         }

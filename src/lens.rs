@@ -4,7 +4,7 @@
 use crate::spring::{Spring1D, SpringRect};
 
 /// Maximum simultaneous refractive lenses composited in a single shader pass.
-pub const MAX_LENSES: usize = 8;
+pub const MAX_LENSES: usize = 16;
 
 /// Target specification for a single floating glass lens in window-local physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -20,6 +20,8 @@ pub struct LensSpec {
     pub refraction_boost: f32,
     /// Rim highlight boost (`0.0..=2.0`, default `1.2`).
     pub rim_boost: f32,
+    /// Optional volumetric Beer-Lambert tint `(r, g, b, alpha)` (`alpha == 0.0` = pure crystal clear).
+    pub tint_rgba: [f32; 4],
 }
 
 impl LensSpec {
@@ -45,11 +47,24 @@ impl LensSpec {
             opacity: 1.0,
             refraction_boost: 1.25,
             rim_boost: 1.2,
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
         }
+    }
+
+    /// Sets the volumetric Beer-Lambert tint `(r, g, b, alpha)` for this lens.
+    #[must_use]
+    pub fn with_tint(mut self, r: f32, g: f32, b: f32, alpha: f32) -> Self {
+        self.tint_rgba = [
+            r.clamp(0.0, 1.0),
+            g.clamp(0.0, 1.0),
+            b.clamp(0.0, 1.0),
+            alpha.clamp(0.0, 1.0),
+        ];
+        self
     }
 }
 
-/// 32-byte HLSL-aligned GPU representation of an active lens.
+/// 48-byte HLSL-aligned GPU representation of an active lens.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct GpuLens {
@@ -57,15 +72,18 @@ pub struct GpuLens {
     pub rect: [f32; 4],
     /// `(corner_radius, opacity, refraction_boost, rim_boost)`.
     pub params: [f32; 4],
+    /// `(tint_r, tint_g, tint_b, tint_alpha)`.
+    pub tint: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<GpuLens>() == 32);
+const _: () = assert!(std::mem::size_of::<GpuLens>() == 48);
 
 struct LensSlot {
     rect: SpringRect,
     opacity: Spring1D,
     refraction_boost: f32,
     rim_boost: f32,
+    tint_rgba: [f32; 4],
     active: bool,
 }
 
@@ -85,7 +103,7 @@ impl LensBank {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            slots: [None, None, None, None, None, None, None, None],
+            slots: [const { None }; MAX_LENSES],
         }
     }
 
@@ -106,6 +124,7 @@ impl LensBank {
                 existing.opacity.set_target(clamp01(s.opacity));
                 existing.refraction_boost = clamp_boost(s.refraction_boost);
                 existing.rim_boost = clamp_boost(s.rim_boost);
+                existing.tint_rgba = s.tint_rgba;
             }
             (Some(s), slot_ref) => {
                 let mut opacity = Spring1D::new(0.0, 26.0);
@@ -115,6 +134,7 @@ impl LensBank {
                     opacity,
                     refraction_boost: clamp_boost(s.refraction_boost),
                     rim_boost: clamp_boost(s.rim_boost),
+                    tint_rgba: s.tint_rgba,
                     active: true,
                 });
             }
@@ -122,6 +142,28 @@ impl LensBank {
                 existing.opacity.set_target(0.0);
             }
             (None, None) => {}
+        }
+    }
+
+    /// Snaps lens `slot` (`0..MAX_LENSES`) immediately to `spec` without spring lag.
+    pub fn set_snapped(&mut self, slot: usize, spec: Option<LensSpec>) {
+        if slot >= MAX_LENSES {
+            return;
+        }
+        match spec {
+            Some(s) => {
+                self.slots[slot] = Some(LensSlot {
+                    rect: SpringRect::new(s.x, s.y, s.width, s.height, s.corner_radius, 24.0),
+                    opacity: Spring1D::new(clamp01(s.opacity), 26.0),
+                    refraction_boost: clamp_boost(s.refraction_boost),
+                    rim_boost: clamp_boost(s.rim_boost),
+                    tint_rgba: s.tint_rgba,
+                    active: true,
+                });
+            }
+            None => {
+                self.slots[slot] = None;
+            }
         }
     }
 
@@ -175,6 +217,7 @@ impl LensBank {
                     half_h,
                 ],
                 params: [radius, op, lens.refraction_boost, lens.rim_boost],
+                tint: lens.tint_rgba,
             };
             count += 1;
         }

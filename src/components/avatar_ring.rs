@@ -119,6 +119,7 @@ impl GlassAvatarRing {
             height: 2.0 * r,
             corner_radius: r,
             opacity: 1.0,
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
             refraction_boost: if self.state == InteractionState::Idle {
                 1.15
             } else {

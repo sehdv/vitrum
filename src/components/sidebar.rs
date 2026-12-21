@@ -120,6 +120,7 @@ impl GlassSidebar {
             opacity: (w / self.compact_width).clamp(0.0, 1.0),
             refraction_boost: 1.15,
             rim_boost: 1.25,
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
         })
     }
 

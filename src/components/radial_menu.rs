@@ -104,6 +104,7 @@ impl GlassRadialMenu {
             opacity: p,
             refraction_boost: 1.35,
             rim_boost: 1.5,
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
         }];
         if let Some(sec) = self.hovered_sector {
             let mid_r = 0.5 * (self.inner_radius + self.outer_radius) * (0.4 + 0.6 * p);
@@ -120,6 +121,7 @@ impl GlassRadialMenu {
                 opacity: p,
                 refraction_boost: 1.65,
                 rim_boost: 1.75,
+                tint_rgba: [0.0, 0.0, 0.0, 0.0],
             });
         }
         out

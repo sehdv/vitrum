@@ -89,6 +89,7 @@ impl GlassTooltip {
             opacity: op,
             refraction_boost: 1.3,
             rim_boost: 1.45,
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
         })
     }
 }

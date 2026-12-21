@@ -150,6 +150,7 @@ impl GlassNotificationStack {
                 opacity: i.alpha_spring.value.clamp(0.0, 1.0),
                 refraction_boost: 1.25,
                 rim_boost: 1.35,
+                tint_rgba: [0.0, 0.0, 0.0, 0.0],
             })
             .collect()
     }

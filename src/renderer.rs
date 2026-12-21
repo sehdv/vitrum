@@ -141,6 +141,12 @@ impl GlassRenderer {
         self.dirty = true;
     }
 
+    /// Snaps a dynamic refractive lens (`slot` in `0..MAX_LENSES`) immediately without spring lag.
+    pub fn set_lens_snapped(&mut self, slot: usize, spec: Option<LensSpec>) {
+        self.lenses.set_snapped(slot, spec);
+        self.dirty = true;
+    }
+
     /// Updates window-local cursor coordinates (in physical pixels) for interactive rim sheen.
     pub fn set_cursor(&mut self, cursor_px: Option<[f32; 2]>) {
         if self.cursor_px != cursor_px {

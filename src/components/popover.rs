@@ -140,6 +140,7 @@ impl GlassPopover {
             opacity: op,
             refraction_boost: 1.25,
             rim_boost: 1.35,
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
         })
     }
 

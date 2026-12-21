@@ -105,6 +105,7 @@ impl GlassPillInput {
             opacity: 1.0,
             refraction_boost: 1.1 + 0.45 * f,
             rim_boost: 1.15 + 0.65 * f,
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
         }
     }
 }

@@ -96,6 +96,7 @@ impl GlassSearchPill {
             opacity: 1.0,
             refraction_boost: if self.is_expanded { 1.25 } else { 1.4 },
             rim_boost: 1.4,
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
         }
     }
 }

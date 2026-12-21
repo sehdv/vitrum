@@ -117,6 +117,7 @@ impl GlassColorSwatch {
             opacity: 1.0,
             refraction_boost: 1.45,
             rim_boost: 1.6,
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
         }
     }
 

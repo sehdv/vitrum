@@ -85,6 +85,7 @@ impl GlassModal {
             opacity: p,
             refraction_boost: 1.25,
             rim_boost: 1.5,
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
         })
     }
 

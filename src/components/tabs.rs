@@ -102,6 +102,7 @@ impl GlassSegmentedTabs {
             opacity: 1.0,
             refraction_boost: 1.35,
             rim_boost: 1.35,
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
         }
     }
 

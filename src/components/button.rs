@@ -99,6 +99,7 @@ impl GlassButton {
                 InteractionState::Pressed => 1.50,
             },
             rim_boost: self.rim_boost.value,
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
         }
     }
 

@@ -83,11 +83,12 @@ float4 ps_blit(PsIn i) : SV_Target {
 
 /// HLSL pixel shader for Vitrum's single-pass liquid & frosted glass compositor.
 pub const VITRUM_GLASS_PS_HLSL: &str = r#"
-#define MAX_LENSES 8
+#define MAX_LENSES 16
 
 struct GpuLens {
     float4 rect;   // xy = center_px, zw = half_size_px
     float4 params; // x = radius, y = opacity, z = refraction_boost, w = rim_boost
+    float4 tint;   // rgb = volumetric tint, a = tint strength
 };
 
 cbuffer GlassConstants : register(b0) {
@@ -140,10 +141,38 @@ float ign(float2 px) {
     return frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715))));
 }
 
+float3 sample_sharp_cubic(float2 cap_uv) {
+    uint w, h;
+    sharp_tex.GetDimensions(w, h);
+    float2 tex_size = max(float2((float)w, (float)h), float2(1.0, 1.0));
+    float2 q = cap_uv * tex_size;
+    float2 c1 = floor(q - 0.5) + 0.5;
+    float2 f = q - c1;
+    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    float2 w3 = f * f * (-0.5 + 0.5 * f);
+    float2 w12 = w1 + w2;
+    float2 inv = 1.0 / tex_size;
+    float2 t0 = (c1 - 1.0) * inv;
+    float2 t3 = (c1 + 2.0) * inv;
+    float2 t12 = (c1 + w2 / w12) * inv;
+    float3 r = sharp_tex.SampleLevel(lin_smp, float2(t0.x, t0.y), 0).rgb * (w0.x * w0.y);
+    r += sharp_tex.SampleLevel(lin_smp, float2(t12.x, t0.y), 0).rgb * (w12.x * w0.y);
+    r += sharp_tex.SampleLevel(lin_smp, float2(t3.x, t0.y), 0).rgb * (w3.x * w0.y);
+    r += sharp_tex.SampleLevel(lin_smp, float2(t0.x, t12.y), 0).rgb * (w0.x * w12.y);
+    r += sharp_tex.SampleLevel(lin_smp, float2(t12.x, t12.y), 0).rgb * (w12.x * w12.y);
+    r += sharp_tex.SampleLevel(lin_smp, float2(t3.x, t12.y), 0).rgb * (w3.x * w12.y);
+    r += sharp_tex.SampleLevel(lin_smp, float2(t0.x, t3.y), 0).rgb * (w0.x * w3.y);
+    r += sharp_tex.SampleLevel(lin_smp, float2(t12.x, t3.y), 0).rgb * (w12.x * w3.y);
+    r += sharp_tex.SampleLevel(lin_smp, float2(t3.x, t3.y), 0).rgb * (w3.x * w3.y);
+    return saturate(r);
+}
+
 float3 sample_backdrop(float2 local_uv, float frost) {
     float2 clamped_local = clamp(local_uv, float2(0.001, 0.001), float2(0.999, 0.999));
     float2 cap_uv = win_size_and_uv_min.zw + clamped_local * capture_uv_size.xy;
-    float3 sharp = sharp_tex.SampleLevel(lin_smp, cap_uv, 0).rgb;
+    float3 sharp = sample_sharp_cubic(cap_uv);
     if (frost <= 0.01) {
         return sharp;
     }
@@ -181,10 +210,12 @@ float3 shade_refract(
     float dispersion
 ) {
     float edge_t = saturate(1.0 + dist / max(bevel, 1.0));
-    // Cubic meniscus curve concentrates optical bending along the rim without stretching interior text.
-    float bend = edge_t * edge_t * edge_t;
-    float rim_frost = saturate(frost + edge_t * edge_t * 0.25);
-    float2 base_shift = -normal * (bend * refraction * bevel * 0.18) * inv_win;
+    // Physical squircle meniscus profile (IOR = 1.5) concentrates optical bending along the rim.
+    float one_m_t = 1.0 - edge_t;
+    float height_slope = 4.0 * one_m_t * one_m_t * one_m_t;
+    float bend = edge_t * edge_t * (0.65 + 0.35 * (1.0 - height_slope * 0.25));
+    float rim_frost = saturate(frost + edge_t * edge_t * 0.20);
+    float2 base_shift = -normal * (bend * refraction * bevel * 0.22) * inv_win;
 
     if (dispersion <= 0.01 || edge_t <= 0.01) {
         return sample_backdrop(local_uv + base_shift, rim_frost);
@@ -289,29 +320,41 @@ float4 ps_glass(PsIn i) : SV_Target {
 
             if (l_alpha > 0.001) {
                 float2 ln = sdf_normal(lp, lens.rect.zw, lens.params.x, 2.0);
-                float l_bevel = min(min(lens.rect.z, lens.rect.w) * 0.65, 22.0);
+                float2 nd = clamp(lp / max(lens.rect.zw, float2(1.0, 1.0)), float2(-1.0, -1.0), float2(1.0, 1.0));
+                float dome_z = sqrt(saturate(1.0 - dot(nd, nd) * 0.88));
+                float3 n3 = normalize(float3(nd * 0.92, dome_z));
+
+                float l_bevel = min(min(lens.rect.z, lens.rect.w) * 0.72, 24.0);
                 float3 l_col = shade_refract(
                     i.uv,
                     inv_win,
                     ln,
                     ld,
                     l_bevel,
-                    frost * 0.35,
+                    frost * 0.18,
                     saturate(refraction * lens.params.z),
-                    saturate(dispersion * 1.15)
+                    saturate(dispersion * 1.25)
                 );
-                float l_edge = saturate(1.0 + ld / max(l_bevel, 1.0));
-                float l_ndotv = saturate(1.0 - l_edge * 0.80);
-                float l_fresnel = fresnel_schlick(l_ndotv);
-                l_col = beer_lambert_absorb(l_col, tint_rgb_and_time.xyz, tint_alpha * 0.55, l_edge);
-                l_col = apply_saturation(l_col, saturation * 1.05);
-                l_col = lerp(l_col, tint_rgb_and_time.xyz, tint_alpha * 0.55);
 
-                float l_rim = smoothstep(-2.0, 0.0, ld) * smoothstep(0.75, -0.35, ld);
-                float l_inner = pow(1.0 - l_ndotv, 3.0) * 0.20;
-                float l_dir = saturate(dot(ln, normalize(float2(-0.5, -0.86))) * 0.5 + 0.5);
-                float l_spec = (l_rim * (0.55 + 0.45 * l_dir) + l_inner + l_fresnel * 0.16 + 0.06) * rim_light * lens.params.w;
-                l_col = saturate(l_col + float3(1.0, 1.0, 1.0) * l_spec * 0.65);
+                // Volumetric Beer-Lambert tint absorption for translucent stained crystal droplets.
+                float l_tint_a = saturate(lens.tint.a);
+                if (l_tint_a > 0.001) {
+                    l_col = beer_lambert_absorb(l_col, lens.tint.rgb, l_tint_a, 0.75);
+                    l_col = lerp(l_col, lens.tint.rgb, l_tint_a * 0.42);
+                }
+
+                float l_edge = saturate(1.0 + ld / max(l_bevel, 1.0));
+                float l_ndotv = saturate(n3.z);
+                float l_fresnel = fresnel_schlick(l_ndotv);
+
+                float3 light_dir = normalize(float3(-0.48, -0.78, 0.40));
+                float3 bounce_dir = normalize(float3(0.45, 0.76, 0.46));
+                float spec_dome = pow(saturate(dot(n3, light_dir)), 28.0);
+                float caustic = pow(saturate(dot(n3, bounce_dir)), 6.0) * 0.28;
+                float l_rim = smoothstep(-2.2, 0.0, ld) * smoothstep(0.75, -0.35, ld);
+
+                float l_spec = (spec_dome * 0.85 + l_rim * 0.55 + l_fresnel * 0.28 + caustic) * rim_light * lens.params.w;
+                l_col = saturate(l_col + float3(1.0, 0.99, 0.97) * l_spec * 0.72);
 
                 col = lerp(col, l_col, l_alpha);
             }

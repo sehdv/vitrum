@@ -100,6 +100,7 @@ impl GlassVolumeHud {
             opacity: op,
             refraction_boost: 1.45,
             rim_boost: 1.55,
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
         })
     }
 

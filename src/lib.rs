@@ -87,7 +87,9 @@ pub use blur::{MAX_BLUR_LEVELS, compute_mip_dimensions};
 pub use capture_pool::{CapturePoolRegistry, SharedCaptureKey};
 pub use color::{Oklab, mix_srgb_oklab, oklab_to_srgb, srgb_to_oklab};
 pub use config::{format_look_config, parse_look_config};
-pub use contrast::{AdaptivePalette, adaptive_palette, relative_luminance, wcag_contrast_ratio};
+pub use contrast::{
+    AdaptivePalette, adaptive_palette, ensure_readable_rgb, relative_luminance, wcag_contrast_ratio,
+};
 pub use dcomp::{MAX_SURFACE_DIM, clamp_surface_size, sanitize_dirty_rect};
 pub use dirty::{DEFAULT_BLUR_HALO_PX, dirty_regions_intersect_window, union_window_dirty_rect};
 pub use dpi::{BASE_DPI, dpi_to_scale, scale_lens, scale_rect, window_scale_factor};

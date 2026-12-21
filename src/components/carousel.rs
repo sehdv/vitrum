@@ -102,6 +102,7 @@ impl GlassCarousel {
             opacity: 1.0,
             refraction_boost: 1.4,
             rim_boost: 1.5,
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
         }
     }
 

@@ -85,6 +85,7 @@ impl GlassProgress {
                     opacity: 1.0,
                     refraction_boost: 1.35,
                     rim_boost: 1.45,
+                    tint_rgba: [0.0, 0.0, 0.0, 0.0],
                 })
             }
             ProgressMode::Indeterminate => {
@@ -101,6 +102,7 @@ impl GlassProgress {
                     opacity: 0.95,
                     refraction_boost: 1.5,
                     rim_boost: 1.6,
+                    tint_rgba: [0.0, 0.0, 0.0, 0.0],
                 })
             }
         }

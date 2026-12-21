@@ -31,8 +31,8 @@ pub struct GlassConstants {
     pub lenses: [GpuLens; MAX_LENSES],
 }
 
-// 8 * 16 bytes + 8 * 32 bytes = 384 bytes (exact multiple of 16 for HLSL cbuffer).
-const _: () = assert!(std::mem::size_of::<GlassConstants>() == 384);
+// 8 * 16 bytes + 16 * 48 bytes = 896 bytes (exact multiple of 16 for HLSL cbuffer).
+const _: () = assert!(std::mem::size_of::<GlassConstants>() == 896);
 const _: () = assert!(std::mem::size_of::<GlassConstants>().is_multiple_of(16));
 
 impl GlassConstants {

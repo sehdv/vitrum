@@ -106,6 +106,7 @@ impl GlassTitleBar {
             opacity: 1.0,
             refraction_boost: boost,
             rim_boost: boost,
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
         })
     }
 
