@@ -6,12 +6,14 @@ Real-time liquid and frosted glass backdrop engine and interactive UI component 
 
 ## Performance
 
-Measured on Windows 11 24H2 (`cargo run --release --example bench_glass`, 1280×720 Frosted + 2 active refractive lenses, `CaptureMode::Session`):
+Measured on Windows 11 24H2 (`cargo +stable run --release --example bench_glass`, 1280×720 Frosted + 2 active refractive lenses, `CaptureMode::Session`):
 
-- **Median frame time (p50)**: `1.28 – 2.45 ms`
-- **Sustained GPU headroom**: **285 – 527 FPS**
-- **Backdrop luma readback**: `64 bytes` (`4×4` deepest blur mip)
-- **Idle / occluded cost**: `0 GPU frames` (automatic visibility, DWM cloak, and Z-order occlusion skipping + `MinUpdateInterval` WGC pacing + process-wide DXBC bytecode cache)
+- **Performance tier**: `p50 = 2.21 ms` | `gpu = 1.65 ms` | **239 FPS headroom**
+- **Balanced tier**: `p50 = 2.22 ms` | `gpu = 1.39 ms` | **296 FPS headroom**
+- **Ultra tier**: `p50 = 1.73 ms` | `gpu = 1.37 ms` | **348 FPS headroom**
+- **Startup shaders**: build-time precompiled DXBC bytecode (`build.rs`) eliminating runtime `D3DCompile` stalls
+- **Presentation & alignment**: waitable DXGI swap chains + `Present1` dirty rects, `DWMWA_EXTENDED_FRAME_BOUNDS` visible-edge alignment, hardware `D3D11_QUERY_TIMESTAMP` telemetry
+- **Idle / occluded cost**: `0 GPU frames` (visibility, DWM cloak, and Z-order occlusion skipping + `IDXGIDevice3::Trim()` VRAM release + `MinUpdateInterval` WGC pacing + monitor-keyed capture deduplication via `CapturePoolRegistry`)
 
 ## Highlights
 
@@ -19,11 +21,11 @@ Measured on Windows 11 24H2 (`cargo run --release --example bench_glass`, 1280×
 - **Border-free, screenshot-safe capture**: `IDisplayGraphicsCaptureSession::SetWindowExclusionList` on Windows 11 24H2+ with automatic RAII `WDA_EXCLUDEFROMCAPTURE` fallback.
 - **Custom single-pass HLSL glass shader**:
   - Circular & continuous-curvature **Squircle** (superellipse) SDF geometry + soft analytical drop shadows.
-  - Physical **Snell's-law rim refraction** and **RGB chromatic dispersion**.
-  - 5-level **Dual-Kawase** blur pyramid with adaptive pass scaling (`0..5` passes) + zero-banding interleaved-gradient micro-grain.
-  - Directional Fresnel rim lighting + interactive **cursor specular sheen**.
+  - Physical **Snell's-law rim refraction**, **RGB chromatic dispersion**, **Schlick Fresnel grazing reflection**, and **Beer-Lambert volumetric bevel absorption**.
+  - 5-level **Dual-Kawase** blur pyramid with `QualityTier::{Performance, Balanced, Ultra}` resolution scaling + zero-banding interleaved-gradient micro-grain.
+  - Directional rim lighting + interactive **cursor specular sheen** + inner edge glow.
   - Up to **8 spring-animated refractive `Lens` pills** composited in the same single pass.
-- **Balanced Dark, Light & Auto tones + Resilience**: tuned light-mode translucency (no opaque white washout), Oklab perceptual interpolation, 64-byte hysteresis luma tracker, wallpaper-adaptive **vibrancy**, **WCAG 2.1 adaptive foreground text palette**, TOML-style config parse/format, Per-Monitor DPI helpers, `GlassTheme` bundles, monitor-hop reattach, and DXGI device-lost recovery.
+- **Windows 11 Native Integration, HDR & Resilience**: `SystemGlassPrefs` (live theme, transparency, high-contrast, animations, DWM accent), per-monitor HDR10 luminance via `IDXGIOutput6` + ACES/Reinhard tone mapping, DWM corner preference (`Win11` rounding) & immersive dark frame helpers, Oklab perceptual interpolation, WCAG 2.1 adaptive foreground text palette, Per-Monitor DPI helpers, `GlassTheme` bundles, and DXGI device-lost recovery.
 - **39 Interactive Liquid Glass UI Components + `GlassScene` & Layout Helpers** (`vitrum::components`, `vitrum::layout_stack`, `vitrum::ShortcutRegistry`):
   - **Core Controls**: `GlassButton`, `GlassSegmentedTabs`, `GlassSwitch`, `GlassSlider`, `GlassRangeSlider`, `GlassStepper`, `GlassPillInput`, `GlassSearchPill`, `GlassColorSwatch`, `GlassBadge`, `GlassChipGroup`, `GlassProgress`, `GlassGauge`.
   - **Navigation & Chrome**: `GlassTitleBar`, `GlassDock`, `GlassNavbar`, `GlassSidebar`, `GlassTabStrip`, `GlassStatusBar`, `GlassSheetTabs`, `GlassBreadcrumb`, `GlassCommandBar`, `GlassSplitPane`.
@@ -59,6 +61,10 @@ println!("luma={:.2}, contrast={:.1}", reading.luma, palette.contrast_ratio);
 | `Obsidian` | 0.55 | 0.62 | 0.30 | 0.12 | Dark |
 | `Acrylic` | 0.82 | 0.44 | 0.12 | 0.04 | Dark |
 | `LightFrost` | 0.68 | 0.34 | 0.42 | 0.22 | Light |
+| `VisionGlass` | 0.26 | 0.24 | 0.78 | 0.48 | Auto |
+| `MidnightSmoke` | 0.48 | 0.72 | 0.28 | 0.14 | Dark |
+| `Aurora` | 0.34 | 0.28 | 0.68 | 0.58 | Dark |
+| `WarmAmber` | 0.62 | 0.34 | 0.36 | 0.20 | Dark |
 
 ## Verification & Benchmarks
 
