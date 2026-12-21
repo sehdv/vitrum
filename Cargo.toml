@@ -1,0 +1,39 @@
+[package]
+name = "vitrum"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Real-time liquid and frosted glass backdrop engine for Windows (WGC + D3D11 + DirectComposition)"
+repository = "https://github.com/sehdv/vitrum"
+
+[dependencies]
+log = "0.4"
+windows-collections = "0.3"
+windows-core = "0.62"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Foundation",
+    "Graphics",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "UI",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[dev-dependencies]
+env_logger = "0.11"
