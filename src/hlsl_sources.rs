@@ -181,18 +181,19 @@ float3 shade_refract(
     float dispersion
 ) {
     float edge_t = saturate(1.0 + dist / max(bevel, 1.0));
-    // Convex dome derivative gives physically smooth Snell bending near the rim.
-    float bend = edge_t * edge_t * (3.0 - 2.0 * edge_t);
-    float2 base_shift = -normal * (bend * refraction * bevel * 0.42) * inv_win;
+    // Cubic meniscus curve concentrates optical bending along the rim without stretching interior text.
+    float bend = edge_t * edge_t * edge_t;
+    float rim_frost = saturate(frost + edge_t * edge_t * 0.25);
+    float2 base_shift = -normal * (bend * refraction * bevel * 0.18) * inv_win;
 
     if (dispersion <= 0.01 || edge_t <= 0.01) {
-        return sample_backdrop(local_uv + base_shift, frost);
+        return sample_backdrop(local_uv + base_shift, rim_frost);
     }
 
-    float disp = dispersion * 0.22 * edge_t;
-    float r = sample_backdrop(local_uv + base_shift * (1.0 + disp), frost).r;
-    float g = sample_backdrop(local_uv + base_shift, frost).g;
-    float b = sample_backdrop(local_uv + base_shift * (1.0 - disp), frost).b;
+    float disp = dispersion * 0.10 * edge_t * edge_t;
+    float r = sample_backdrop(local_uv + base_shift * (1.0 + disp), rim_frost).r;
+    float g = sample_backdrop(local_uv + base_shift, rim_frost).g;
+    float b = sample_backdrop(local_uv + base_shift * (1.0 - disp), rim_frost).b;
     return float3(r, g, b);
 }
 
