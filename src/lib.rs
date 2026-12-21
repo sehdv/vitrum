@@ -7,6 +7,7 @@
 mod blur;
 mod d3d;
 mod dcomp;
+mod engine;
 mod glass_shader;
 mod lens;
 mod look;
@@ -24,6 +25,7 @@ mod wgc;
 
 pub use blur::{MAX_BLUR_LEVELS, compute_mip_dimensions};
 pub use dcomp::{MAX_SURFACE_DIM, clamp_surface_size};
+pub use engine::GlassEngine;
 pub use glass_shader::GlassConstants;
 pub use lens::{GpuLens, LensBank, LensSpec, MAX_LENSES};
 pub use look::{GlassPreset, LookParams, ResolvedLook, ToneMode};

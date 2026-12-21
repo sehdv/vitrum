@@ -258,6 +258,14 @@ impl BlurPyramid {
         let top = &self.levels[0];
         Ok((&top.srv, &top.texture, (top.width, top.height)))
     }
+
+    /// Returns the smallest (deepest) mip texture and its dimensions for ultra-cheap
+    /// backdrop luminance/dominant-color readback.
+    pub(crate) fn smallest_mip(&self) -> Option<(&ID3D11Texture2D, (u32, u32))> {
+        self.levels
+            .last()
+            .map(|l| (&l.texture, (l.width, l.height)))
+    }
 }
 
 fn sanitize_blur_offset(offset: f32) -> f32 {

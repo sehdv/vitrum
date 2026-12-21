@@ -183,7 +183,6 @@ float4 ps_glass(PsIn i) : SV_Target {
 
         // Composite up to MAX_LENSES floating refractive glass pills in the same pass.
         int lens_count = (int)shadow_params.w;
-        [unroll]
         for (int idx = 0; idx < MAX_LENSES; idx++) {
             if (idx >= lens_count) {
                 break;

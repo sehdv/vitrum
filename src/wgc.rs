@@ -309,6 +309,14 @@ impl MonitorCapture {
         &self.d3d.context
     }
 
+    pub(crate) fn readback_texture_region(
+        &self,
+        texture: &ID3D11Texture2D,
+        region: TextureRegion,
+    ) -> Result<Vec<u8>, CaptureError> {
+        self.d3d.readback_region_bgra(texture, region)
+    }
+
     /// Polls for the next captured frame until one arrives or `timeout` elapses.
     pub fn next_frame(&self, timeout: Duration) -> Result<CapturedFrame, CaptureError> {
         let deadline = Instant::now() + timeout;
