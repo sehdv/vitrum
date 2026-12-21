@@ -111,6 +111,9 @@ jobs:
       - name: Rust tests - transition, monitor, easing, color, presets, hit_region
         if: hashFiles('Cargo.toml') != ''
         run: "cargo test --lib transition:: && cargo test --lib monitor:: && cargo test --lib easing:: && cargo test --lib color:: && cargo test --lib preset_registry:: && cargo test --lib hit_region::"
+      - name: Rust tests - layout, theme, keybind, interop
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib layout:: && cargo test --lib theme:: && cargo test --lib keybind:: && cargo test --lib interop::"
       - name: Rust tests - directcomposition
         if: hashFiles('Cargo.toml') != ''
         run: "cargo test --lib dcomp::"
