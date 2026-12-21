@@ -171,7 +171,7 @@ impl Drop for GlassEngine {
 }
 
 struct ManagedWindow {
-    renderer: GlassRenderer,
+    renderer: Option<GlassRenderer>,
     options: GlassOptions,
     tracker: BackdropTracker,
     monitor: MonitorTracker,
@@ -233,7 +233,9 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
             for win in windows.values_mut() {
                 win.options.look = cur_look;
                 let effective = apply_vibrancy(cur_look, win.tracker.reading(), vibrancy_strength);
-                win.renderer.set_look(effective);
+                if let Some(renderer) = win.renderer.as_mut() {
+                    renderer.set_look(effective);
+                }
             }
         }
 
@@ -260,11 +262,25 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
 
             if let Some(mon) = query_window_monitor(hwnd)
                 && win.monitor.update(mon)
-                && let Ok(reattached) =
-                    GlassRenderer::attach(hwnd, CaptureConfig::default(), win.options)
             {
-                win.renderer = reattached;
-                win.last_pacing = None;
+                // Drop the existing DirectComposition lower target before re-attaching.
+                win.renderer = None;
+                match GlassRenderer::attach(hwnd, CaptureConfig::default(), win.options) {
+                    Ok(reattached) => {
+                        win.renderer = Some(reattached);
+                        win.last_pacing = None;
+                    }
+                    Err(_) => {
+                        if let Some(delay) = win.recovery.next_delay() {
+                            win.next_recovery_at = Some(Instant::now() + delay);
+                            win.status = WindowStatus::Recovering;
+                        } else {
+                            win.status = WindowStatus::Fallback;
+                            destroyed.push(hwnd);
+                        }
+                        continue;
+                    }
+                }
             }
 
             if let Some(retry_at) = win.next_recovery_at {
@@ -272,9 +288,11 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                     metrics.record_skipped();
                     continue;
                 }
+                // Drop any previous renderer so its DirectComposition target is freed first.
+                win.renderer = None;
                 match GlassRenderer::attach(hwnd, CaptureConfig::default(), win.options) {
                     Ok(reattached) => {
-                        win.renderer = reattached;
+                        win.renderer = Some(reattached);
                         win.recovery.reset();
                         win.next_recovery_at = None;
                         win.last_pacing = None;
@@ -294,7 +312,15 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                 }
             }
 
-            let animating = win.renderer.is_animating() || look_transition.is_active();
+            if win.renderer.is_none() {
+                metrics.record_skipped();
+                continue;
+            }
+            let animating = win
+                .renderer
+                .as_ref()
+                .is_some_and(GlassRenderer::is_animating)
+                || look_transition.is_active();
             let fps = policy.target_fps(vis, power, animating);
             max_fps = max_fps.max(fps);
             let Some(interval) = policy.frame_interval(vis, power, animating) else {
@@ -304,7 +330,9 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
             };
 
             if win.last_pacing != Some(interval) {
-                let _ = win.renderer.set_min_update_interval(interval);
+                if let Some(renderer) = win.renderer.as_ref() {
+                    let _ = renderer.set_min_update_interval(interval);
+                }
                 win.last_pacing = Some(interval);
             }
 
@@ -313,7 +341,12 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
             }
 
             let t0 = Instant::now();
-            match win.renderer.render_frame(Some(Duration::from_millis(20))) {
+            let render_res = win
+                .renderer
+                .as_mut()
+                .expect("checked Some above")
+                .render_frame(Some(Duration::from_millis(20)));
+            match render_res {
                 Ok(true) => {
                     let us = t0.elapsed().as_micros() as u64;
                     metrics.record_rendered(us);
@@ -321,24 +354,31 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                     win.status = WindowStatus::Running;
                     win.last_render = Instant::now();
                     win.frame_counter = win.frame_counter.saturating_add(1);
-                    active_mode = Some(win.renderer.mode());
+                    active_mode = win.renderer.as_ref().map(GlassRenderer::mode);
 
                     // Sample 64-byte backdrop luma on first frame and every 8th frame thereafter.
                     if (win.frame_counter == 1 || win.frame_counter.is_multiple_of(8))
-                        && let Some(sample) = win.renderer.sample_tiny_backdrop_bgra()
+                        && let Some(sample) = win
+                            .renderer
+                            .as_ref()
+                            .and_then(GlassRenderer::sample_tiny_backdrop_bgra)
                     {
                         let reading = win.tracker.ingest_bgra(&sample);
-                        win.renderer.set_backdrop_luma(reading.luma);
+                        if let Some(renderer) = win.renderer.as_mut() {
+                            renderer.set_backdrop_luma(reading.luma);
+                        }
                         if vibrancy_strength > 0.001 {
                             let effective =
                                 apply_vibrancy(win.options.look, reading, vibrancy_strength);
-                            win.renderer.set_look(effective);
+                            if let Some(renderer) = win.renderer.as_mut() {
+                                renderer.set_look(effective);
+                            }
                         }
                     }
                 }
                 Ok(false) => {
                     win.status = WindowStatus::Running;
-                    active_mode = Some(win.renderer.mode());
+                    active_mode = win.renderer.as_ref().map(GlassRenderer::mode);
                     metrics.record_skipped();
                 }
                 Err(err) => {
@@ -382,6 +422,8 @@ fn handle_cmd(
 ) -> bool {
     match cmd {
         EngineCmd::Attach { hwnd, mut options } => {
+            // Drop any existing GlassRenderer (and its DirectComposition lower target) first.
+            windows.remove(&hwnd);
             if let Some(look) = *global_look {
                 options.look = look;
             }
@@ -390,7 +432,7 @@ fn handle_cmd(
                     windows.insert(
                         hwnd,
                         ManagedWindow {
-                            renderer,
+                            renderer: Some(renderer),
                             options,
                             tracker: BackdropTracker::default(),
                             monitor: MonitorTracker::new(query_window_monitor(hwnd)),
@@ -426,7 +468,9 @@ fn handle_cmd(
             for win in windows.values_mut() {
                 win.options.look = look;
                 let effective = apply_vibrancy(look, win.tracker.reading(), *vibrancy_strength);
-                win.renderer.set_look(effective);
+                if let Some(renderer) = win.renderer.as_mut() {
+                    renderer.set_look(effective);
+                }
             }
             true
         }
@@ -446,7 +490,9 @@ fn handle_cmd(
             for win in windows.values_mut() {
                 let effective =
                     apply_vibrancy(win.options.look, win.tracker.reading(), *vibrancy_strength);
-                win.renderer.set_look(effective);
+                if let Some(renderer) = win.renderer.as_mut() {
+                    renderer.set_look(effective);
+                }
             }
             true
         }
@@ -457,19 +503,25 @@ fn handle_cmd(
                     apply_vibrancy(options.look, win.tracker.reading(), *vibrancy_strength);
                 let mut opts = options;
                 opts.look = effective;
-                win.renderer.set_options(opts);
+                if let Some(renderer) = win.renderer.as_mut() {
+                    renderer.set_options(opts);
+                }
             }
             true
         }
         EngineCmd::SetLens { hwnd, slot, spec } => {
-            if let Some(win) = windows.get_mut(&hwnd) {
-                win.renderer.set_lens(slot, spec);
+            if let Some(win) = windows.get_mut(&hwnd)
+                && let Some(renderer) = win.renderer.as_mut()
+            {
+                renderer.set_lens(slot, spec);
             }
             true
         }
         EngineCmd::SetCursor { hwnd, cursor_px } => {
-            if let Some(win) = windows.get_mut(&hwnd) {
-                win.renderer.set_cursor(cursor_px);
+            if let Some(win) = windows.get_mut(&hwnd)
+                && let Some(renderer) = win.renderer.as_mut()
+            {
+                renderer.set_cursor(cursor_px);
             }
             true
         }
@@ -486,7 +538,10 @@ fn compute_worker_sleep(
     if windows.is_empty() {
         return Duration::from_millis(50);
     }
-    let any_anim = transitioning || windows.values().any(|w| w.renderer.is_animating());
+    let any_anim = transitioning
+        || windows
+            .values()
+            .any(|w| w.renderer.as_ref().is_some_and(GlassRenderer::is_animating));
     if any_anim {
         return Duration::from_millis(8);
     }

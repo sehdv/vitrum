@@ -46,3 +46,11 @@ fn m7_transitions_color_presets_monitor_and_hit_regions_work_together() {
     engine.set_vibrancy(0.5);
     drop(engine);
 }
+
+#[test]
+fn m7_engine_detach_unknown_hwnd_is_noop() {
+    let engine = GlassEngine::default();
+    let bogus = vitrum::Hwnd::new(0x7FFF_0099).expect("non-zero");
+    engine.detach(bogus);
+    assert_eq!(engine.status(bogus), None);
+}
