@@ -46,7 +46,7 @@ impl GlassTooltip {
         let below_y = anchor.y + anchor.height + gap;
         let max_y = (viewport.y + viewport.height - h).max(viewport.y);
         let y = if above_y >= viewport.y {
-            above_y
+            above_y.clamp(viewport.y, max_y)
         } else {
             below_y.clamp(viewport.y, max_y)
         };
@@ -116,5 +116,19 @@ mod tests {
             tip.step(1.0 / 60.0);
         }
         assert!(tip.lens_spec().is_some());
+    }
+
+    #[test]
+    fn tooltip_clamps_bottom_edge_anchor_inside_viewport() {
+        let mut tip = GlassTooltip::new();
+        let viewport = UiRect::new(0.0, 0.0, 400.0, 300.0);
+        tip.show_for_anchor(
+            UiRect::new(100.0, 340.0, 40.0, 20.0),
+            120.0,
+            28.0,
+            viewport,
+            8.0,
+        );
+        assert!(tip.bounds().y + tip.bounds().height <= 300.0);
     }
 }
