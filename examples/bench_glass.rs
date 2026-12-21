@@ -1,9 +1,12 @@
 //! Live GPU frame-time benchmark for `vitrum`'s full WGC -> Dual-Kawase blur -> HLSL glass ->
-//! DirectComposition pipeline. Prints p50, p95, p99 microseconds and effective FPS.
+//! DirectComposition pipeline across `Performance`, `Balanced`, and `Ultra` quality tiers.
 
 use std::time::{Duration, Instant};
 
-use vitrum::{CaptureConfig, GlassOptions, GlassPreset, GlassRenderer, Hwnd, LensSpec, LookParams};
+use vitrum::{
+    CaptureConfig, GlassOptions, GlassPreset, GlassRenderer, Hwnd, LensSpec, LookParams,
+    QualityTier,
+};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -36,6 +39,43 @@ unsafe extern "system" fn wnd_proc(
 ) -> LRESULT {
     // SAFETY: Forward standard Win32 messages.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+fn bench_tier(
+    renderer: &mut GlassRenderer,
+    tier: QualityTier,
+    label: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let options = GlassOptions {
+        look: LookParams::from_preset(GlassPreset::Frosted),
+        quality: tier,
+        ..Default::default()
+    };
+    renderer.set_options(options);
+    let _ = renderer.render_frame(None)?;
+
+    let mut samples_us = Vec::with_capacity(60);
+    for i in 0..60 {
+        renderer.set_cursor(Some([200.0 + i as f32 * 4.0, 300.0]));
+        let t0 = Instant::now();
+        let _ = renderer.render_frame(None)?;
+        samples_us.push(t0.elapsed().as_micros() as u64);
+    }
+
+    samples_us.sort_unstable();
+    let p50 = samples_us[samples_us.len() / 2];
+    let p95 = samples_us[(samples_us.len() * 95) / 100];
+    let mean = samples_us.iter().sum::<u64>() as f64 / samples_us.len() as f64;
+    let max_fps = if mean > 0.0 { 1_000_000.0 / mean } else { 0.0 };
+    std::thread::sleep(Duration::from_millis(5));
+    let gpu = renderer
+        .poll_gpu_us()
+        .map(|v| format!("{v:.0} us"))
+        .unwrap_or_else(|| "pending".into());
+    println!(
+        "  [{label:<11}] p50={p50} us | p95={p95} us | mean={mean:.0} us ({max_fps:.0} FPS headroom) | gpu={gpu}"
+    );
+    Ok(())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -77,43 +117,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let hwnd = Hwnd::new(win.0.0 as isize).expect("valid HWND");
-    let options = GlassOptions {
-        look: LookParams::from_preset(GlassPreset::Frosted),
-        ..Default::default()
-    };
-
     let t_attach = Instant::now();
-    let mut renderer = GlassRenderer::attach(hwnd, CaptureConfig::default(), options)?;
+    let mut renderer =
+        GlassRenderer::attach(hwnd, CaptureConfig::default(), GlassOptions::default())?;
     let attach_ms = t_attach.elapsed().as_secs_f64() * 1000.0;
 
-    // Warm up first frame + 2 active lenses.
     renderer.set_lens(0, Some(LensSpec::capsule(40.0, 40.0, 160.0, 44.0)));
     renderer.set_lens(1, Some(LensSpec::capsule(240.0, 40.0, 160.0, 44.0)));
     let _ = renderer.render_frame(Some(Duration::from_secs(2)))?;
 
-    let mut samples_us = Vec::with_capacity(60);
-    for i in 0..60 {
-        // Move cursor slightly each frame to force full shader + present every iteration.
-        renderer.set_cursor(Some([200.0 + i as f32 * 4.0, 300.0]));
-        let t0 = Instant::now();
-        let _ = renderer.render_frame(None)?;
-        samples_us.push(t0.elapsed().as_micros() as u64);
-    }
-
-    samples_us.sort_unstable();
-    let p50 = samples_us[samples_us.len() / 2];
-    let p95 = samples_us[(samples_us.len() * 95) / 100];
-    let p99 = samples_us[(samples_us.len() * 99) / 100];
-    let mean = samples_us.iter().sum::<u64>() as f64 / samples_us.len() as f64;
-    let max_fps = if mean > 0.0 { 1_000_000.0 / mean } else { 0.0 };
-
     println!(
-        "Vitrum 1280x720 Frosted + 2 Lenses Benchmark (mode={:?}):",
+        "Vitrum 1280x720 Frosted + 2 Lenses Benchmark (mode={:?}, attach={attach_ms:.1} ms):",
         renderer.mode()
     );
-    println!("  attach: {attach_ms:.1} ms");
-    println!(
-        "  frame : p50={p50} us | p95={p95} us | p99={p99} us | mean={mean:.0} us ({max_fps:.0} FPS headroom)"
-    );
+    bench_tier(&mut renderer, QualityTier::Performance, "Performance")?;
+    bench_tier(&mut renderer, QualityTier::Balanced, "Balanced")?;
+    bench_tier(&mut renderer, QualityTier::Ultra, "Ultra")?;
     Ok(())
 }

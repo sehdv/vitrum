@@ -4,6 +4,7 @@
 use crate::contrast::{AdaptivePalette, adaptive_palette};
 use crate::look::{GlassPreset, LookParams};
 use crate::luma::BackdropReading;
+use crate::quality::QualityTier;
 use crate::renderer::GlassOptions;
 use crate::shape::{CornerStyle, DropShadow, GlassShape};
 
@@ -81,6 +82,7 @@ impl GlassTheme {
             },
             shadow: self.shadow,
             cursor_sheen: self.cursor_sheen,
+            quality: QualityTier::Balanced,
         }
     }
 

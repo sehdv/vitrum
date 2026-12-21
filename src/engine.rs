@@ -254,6 +254,11 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                 if vis == crate::visibility::WindowVisibility::Destroyed {
                     destroyed.push(hwnd);
                 } else {
+                    if win.status == WindowStatus::Running
+                        && let Some(renderer) = win.renderer.as_ref()
+                    {
+                        renderer.trim_vram();
+                    }
                     win.status = WindowStatus::Paused(vis);
                     metrics.record_skipped();
                 }

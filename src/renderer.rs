@@ -10,10 +10,13 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 use crate::blur::BlurPyramid;
 use crate::d3d::SrvCache;
 use crate::dcomp::DirectCompPresenter;
+use crate::frame_bounds::{visible_frame_inset, visible_window_bounds};
 use crate::glass_shader::{GlassConstants, GlassPipeline};
+use crate::gpu_timer::GpuTimer;
 use crate::lens::{LensBank, LensSpec};
 use crate::look::{GlassPreset, LookParams};
 use crate::presenter::window_uv_rect;
+use crate::quality::{QualityTier, scaled_blur_dimensions};
 use crate::shape::{DropShadow, GlassShape};
 use crate::types::{CaptureConfig, CaptureError, CaptureMode, Hwnd, ScreenRect};
 use crate::wgc::{CapturedFrame, MonitorCapture};
@@ -26,6 +29,8 @@ pub struct GlassOptions {
     pub shadow: DropShadow,
     /// Interactive cursor specular sheen intensity (`0.0` = disabled, `1.0` = bright).
     pub cursor_sheen: f32,
+    /// Blur pyramid resolution and pass-depth tier (`Balanced` by default).
+    pub quality: QualityTier,
 }
 
 impl Default for GlassOptions {
@@ -35,6 +40,7 @@ impl Default for GlassOptions {
             shape: GlassShape::default(),
             shadow: DropShadow::default(),
             cursor_sheen: 0.35,
+            quality: QualityTier::default(),
         }
     }
 }
@@ -46,6 +52,7 @@ pub struct GlassRenderer {
     blur: BlurPyramid,
     glass: GlassPipeline,
     dcomp: DirectCompPresenter,
+    gpu_timer: GpuTimer,
     srv_cache: SrvCache,
     options: GlassOptions,
     lenses: LensBank,
@@ -72,6 +79,7 @@ impl GlassRenderer {
         let win_rect = query_window_rect(hwnd)?;
         let device = capture.device();
         let dcomp = DirectCompPresenter::new(device, hwnd, win_rect.width(), win_rect.height())?;
+        let gpu_timer = GpuTimer::new(device)?;
         let blur = BlurPyramid::new(device)?;
         let glass = GlassPipeline::new(device)?;
         let now = Instant::now();
@@ -82,6 +90,7 @@ impl GlassRenderer {
             blur,
             glass,
             dcomp,
+            gpu_timer,
             srv_cache: SrvCache::new(6),
             options,
             lenses: LensBank::new(),
@@ -158,6 +167,22 @@ impl GlassRenderer {
         self.capture.set_min_update_interval(interval)
     }
 
+    /// Releases temporary DXGI driver-managed GPU allocations while idle.
+    pub fn trim_vram(&self) {
+        crate::d3d::trim_vram(self.capture.device());
+    }
+
+    /// Returns the most recently measured pure GPU shader execution time in microseconds.
+    #[must_use]
+    pub fn last_gpu_us(&self) -> Option<f64> {
+        self.gpu_timer.last_gpu_us()
+    }
+
+    /// Polls any completed hardware GPU timestamp query without stalling the CPU.
+    pub fn poll_gpu_us(&mut self) -> Option<f64> {
+        self.gpu_timer.try_poll(self.capture.context())
+    }
+
     /// Reads back a tiny 4x4 (64-byte) sample from the deepest blur mip (or captured frame)
     /// for ultra-fast backdrop luminance and dominant-color estimation.
     pub fn sample_tiny_backdrop_bgra(&self) -> Option<Vec<u8>> {
@@ -224,7 +249,11 @@ impl GlassRenderer {
 
         let sharp_srv = self.srv_cache.get_or_create(&device, frame.texture())?;
         let resolved_look = self.options.look.resolve(self.backdrop_luma);
-        let blur_srv = if resolved_look.blur_passes == 0 {
+        let blur_passes = self.options.quality.clamp_passes(resolved_look.blur_passes);
+        let blur_base = scaled_blur_dimensions(win_w, win_h, self.options.quality);
+
+        self.gpu_timer.begin(&context);
+        let blur_srv = if blur_passes == 0 {
             self.blur.clear_last_depth();
             sharp_srv.clone()
         } else {
@@ -234,14 +263,42 @@ impl GlassRenderer {
                 &sharp_srv,
                 (frame.width(), frame.height()),
                 uv_rect,
-                self.dcomp.size(),
-                resolved_look.blur_passes,
+                blur_base,
+                blur_passes,
                 resolved_look.blur_offset,
             )?;
             srv.clone()
         };
 
-        let resolved_shape = self.options.shape.resolve(win_w, win_h);
+        // Align FullWindow glass corners & Fresnel rim to visible DWM bounds (stripping 7px resize margins).
+        let aligned_shape = match self.options.shape {
+            GlassShape::FullWindow {
+                corner_radius_px,
+                corner_style,
+            } => {
+                let inset = visible_window_bounds(self.hwnd)
+                    .map(|ext| visible_frame_inset(win_rect, ext))
+                    .unwrap_or([0.0; 4]);
+                if inset.iter().any(|&v| v > 0.0) {
+                    GlassShape::RoundedRect {
+                        x: inset[0],
+                        y: inset[1],
+                        width: (win_w as f32 - inset[0] - inset[2]).max(1.0),
+                        height: (win_h as f32 - inset[1] - inset[3]).max(1.0),
+                        corner_radius_px,
+                        corner_style,
+                    }
+                } else {
+                    GlassShape::FullWindow {
+                        corner_radius_px,
+                        corner_style,
+                    }
+                }
+            }
+            other => other,
+        };
+
+        let resolved_shape = aligned_shape.resolve(win_w, win_h);
         let (gpu_lenses, lens_count) = self.lenses.pack_gpu();
         let constants = GlassConstants::build(
             self.dcomp.size(),
@@ -265,6 +322,8 @@ impl GlassRenderer {
             self.dcomp.size(),
             &constants,
         )?;
+        self.gpu_timer.end(&context);
+        let _ = self.gpu_timer.try_poll(&context);
         self.dcomp.present()?;
 
         self.last_window_rect = Some(win_rect);

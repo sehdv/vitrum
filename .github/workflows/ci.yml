@@ -114,6 +114,9 @@ jobs:
       - name: Rust tests - layout, theme, keybind, interop, snapshot
         if: hashFiles('Cargo.toml') != ''
         run: "cargo test --lib layout:: && cargo test --lib theme:: && cargo test --lib keybind:: && cargo test --lib interop:: && cargo test --lib snapshot::"
+      - name: Rust tests - frame bounds, quality, gpu timer
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib frame_bounds:: && cargo test --lib quality:: && cargo test --lib gpu_timer::"
       - name: Rust tests - directcomposition
         if: hashFiles('Cargo.toml') != ''
         run: "cargo test --lib dcomp::"
