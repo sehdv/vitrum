@@ -179,6 +179,9 @@ mod tests {
     #[test]
     fn inspect_window_visibility_reports_destroyed_for_invalid_hwnd() {
         let invalid = Hwnd::new(0x7FFF_0001).expect("non-zero");
-        assert_eq!(inspect_window_visibility(invalid), WindowVisibility::Destroyed);
+        assert_eq!(
+            inspect_window_visibility(invalid),
+            WindowVisibility::Destroyed
+        );
     }
 }

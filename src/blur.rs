@@ -158,6 +158,7 @@ pub(crate) struct BlurPyramid {
     cbuffer: ID3D11Buffer,
     base_size: (u32, u32),
     levels: Vec<MipLevel>,
+    last_depth: usize,
 }
 
 impl BlurPyramid {
@@ -171,6 +172,7 @@ impl BlurPyramid {
             cbuffer: create_constant_buffer::<BlurParams>(device)?,
             base_size: (0, 0),
             levels: Vec::new(),
+            last_depth: 0,
         })
     }
 
@@ -192,6 +194,7 @@ impl BlurPyramid {
         }
         self.base_size = size;
         self.levels = levels;
+        self.last_depth = 0;
         Ok(())
     }
 
@@ -255,15 +258,20 @@ impl BlurPyramid {
             draw_pass(context, &self.ps_up, &src.srv, dst);
         }
 
+        self.last_depth = depth;
         let top = &self.levels[0];
         Ok((&top.srv, &top.texture, (top.width, top.height)))
     }
 
     /// Returns the smallest (deepest) mip texture and its dimensions for ultra-cheap
     /// backdrop luminance/dominant-color readback.
+    pub(crate) fn clear_last_depth(&mut self) {
+        self.last_depth = 0;
+    }
+
     pub(crate) fn smallest_mip(&self) -> Option<(&ID3D11Texture2D, (u32, u32))> {
         self.levels
-            .last()
+            .get(self.last_depth.checked_sub(1)?)
             .map(|l| (&l.texture, (l.width, l.height)))
     }
 }
@@ -318,6 +326,13 @@ mod tests {
         assert_eq!(sanitize_blur_offset(-2.0), 0.0);
         assert_eq!(sanitize_blur_offset(1.5), 1.5);
         assert_eq!(sanitize_blur_offset(9.0), 4.0);
+    }
+
+    #[test]
+    fn smallest_mip_is_none_before_first_run() {
+        let ctx = D3dContext::new().expect("D3D11 device");
+        let pyramid = BlurPyramid::new(&ctx.device).expect("pyramid");
+        assert!(pyramid.smallest_mip().is_none());
     }
 
     #[test]

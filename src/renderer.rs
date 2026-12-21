@@ -225,6 +225,7 @@ impl GlassRenderer {
         let sharp_srv = self.srv_cache.get_or_create(&device, frame.texture())?;
         let resolved_look = self.options.look.resolve(self.backdrop_luma);
         let blur_srv = if resolved_look.blur_passes == 0 {
+            self.blur.clear_last_depth();
             sharp_srv.clone()
         } else {
             let (srv, _, _) = self.blur.run(
