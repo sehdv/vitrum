@@ -1,0 +1,72 @@
+# Global CI template: copy to .github/workflows/ci.yml in every new project.
+# Runs the same gates as the pre-push hooks (commit messages, tests with code, secrets, file lint) plus their tests, fmt, clippy and workspace tests.
+# Triggers: push to main + pull_request only (a push trigger on every branch runs PR branches twice).
+# No cancel-in-progress: every commit's result is audited. Heavy Rust gates run here, never locally.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+jobs:
+  check:
+    runs-on: windows-latest # shortcut: one OS; add a matrix only when shipping binaries for others
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Rust toolchain
+        if: hashFiles('Cargo.toml') != ''
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Rust cache
+        if: hashFiles('Cargo.toml') != ''
+        uses: Swatinem/rust-cache@v2
+      # The gates run on the PR's commits exactly as the pre-push hooks and the Claude hooks do, so a failure here means a local check was skipped.
+      - name: Gate - commit messages
+        if: hashFiles('scripts/lint-commits.mjs') != ''
+        run: node scripts/lint-commits.mjs --range "${{ github.event.pull_request.base.sha || 'HEAD~1' }}..${{ github.event.pull_request.head.sha || 'HEAD' }}"
+        shell: bash
+      - name: Gate - tests accompany code
+        if: hashFiles('scripts/lint-commit-tests.mjs') != ''
+        run: node scripts/lint-commit-tests.mjs --range "${{ github.event.pull_request.base.sha || 'HEAD~1' }}..${{ github.event.pull_request.head.sha || 'HEAD' }}"
+        shell: bash
+      - name: Gate - secrets
+        if: hashFiles('scripts/gate-secrets.mjs') != ''
+        run: node scripts/gate-secrets.mjs --range "${{ github.event.pull_request.base.sha || 'HEAD~1' }}..${{ github.event.pull_request.head.sha || 'HEAD' }}"
+        shell: bash
+      - name: Gate - changed files lint clean
+        if: hashFiles('scripts/gate-files.mjs') != ''
+        run: node scripts/gate-files.mjs --range "${{ github.event.pull_request.base.sha || 'HEAD~1' }}..${{ github.event.pull_request.head.sha || 'HEAD' }}"
+        shell: bash
+      - name: Gate tests
+        if: hashFiles('scripts/test/*.test.mjs') != ''
+        run: node --test "scripts/test/*.test.mjs"
+      - name: Rust format check
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo fmt --all --check
+      - name: Rust clippy (-D warnings)
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Rust tests - types & geometry
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib types::"
+      - name: Rust tests - d3d readback
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib d3d::"
+      - name: Rust tests - wgc capture
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib wgc::"
+      - name: Rust tests - integration
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo test --tests
+      # add the project's own non-Rust test step here
