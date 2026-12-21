@@ -108,6 +108,9 @@ jobs:
       - name: Rust tests - vibrancy, config, dpi, contrast, recovery
         if: hashFiles('Cargo.toml') != ''
         run: "cargo test --lib vibrancy:: && cargo test --lib config:: && cargo test --lib dpi:: && cargo test --lib contrast:: && cargo test --lib recovery::"
+      - name: Rust tests - transition, monitor, easing, color, presets, hit_region
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib transition:: && cargo test --lib monitor:: && cargo test --lib easing:: && cargo test --lib color:: && cargo test --lib preset_registry:: && cargo test --lib hit_region::"
       - name: Rust tests - directcomposition
         if: hashFiles('Cargo.toml') != ''
         run: "cargo test --lib dcomp::"
