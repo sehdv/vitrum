@@ -181,6 +181,7 @@ struct ManagedWindow {
     last_render: Instant,
     frame_counter: u64,
     last_pacing: Option<Duration>,
+    was_rendered: bool,
 }
 
 fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, policy: PowerPolicy) {
@@ -234,6 +235,7 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                 win.recovery.reset();
                 win.next_recovery_at = Some(Instant::now());
                 win.last_pacing = None;
+                win.was_rendered = false;
                 win.status = WindowStatus::Recovering;
             }
         }
@@ -265,6 +267,7 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
         for (&hwnd, win) in &mut windows {
             let vis = inspect_window_visibility(hwnd);
             if !vis.is_rendered() {
+                win.was_rendered = false;
                 if vis == crate::visibility::WindowVisibility::Destroyed {
                     destroyed.push(hwnd);
                 } else {
@@ -277,6 +280,12 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                     metrics.record_skipped();
                 }
                 continue;
+            }
+
+            let became_visible = !win.was_rendered;
+            win.was_rendered = true;
+            if became_visible && let Some(renderer) = win.renderer.as_mut() {
+                let _ = renderer.sync_exclusions();
             }
 
             if let Some(mon) = query_window_monitor(hwnd)
@@ -334,6 +343,7 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                 win.recovery.reset();
                 win.next_recovery_at = Some(Instant::now());
                 win.last_pacing = None;
+                win.was_rendered = false;
                 win.status = WindowStatus::Recovering;
                 continue;
             }
@@ -448,6 +458,28 @@ fn handle_cmd(
             if let Some(look) = *global_look {
                 options.look = look;
             }
+            let vis = inspect_window_visibility(hwnd);
+            // Defer WGC attach until the window is actually shown so Windows 11's
+            // IDisplayGraphicsCaptureSession::SetWindowExclusionList sees a live visible window.
+            if vis != crate::visibility::WindowVisibility::Destroyed && !vis.is_rendered() {
+                windows.insert(
+                    hwnd,
+                    ManagedWindow {
+                        renderer: None,
+                        options,
+                        tracker: BackdropTracker::default(),
+                        monitor: MonitorTracker::new(query_window_monitor(hwnd)),
+                        recovery: RecoveryBackoff::default(),
+                        next_recovery_at: Some(Instant::now()),
+                        status: WindowStatus::Paused(vis),
+                        last_render: Instant::now() - Duration::from_secs(1),
+                        frame_counter: 0,
+                        last_pacing: None,
+                        was_rendered: false,
+                    },
+                );
+                return true;
+            }
             match GlassRenderer::attach(hwnd, CaptureConfig::default(), options) {
                 Ok(renderer) => {
                     windows.insert(
@@ -463,6 +495,7 @@ fn handle_cmd(
                             last_render: Instant::now() - Duration::from_secs(1),
                             frame_counter: 0,
                             last_pacing: None,
+                            was_rendered: true,
                         },
                     );
                 }
@@ -487,6 +520,7 @@ fn handle_cmd(
                                 last_render: Instant::now() - Duration::from_secs(1),
                                 frame_counter: 0,
                                 last_pacing: None,
+                                was_rendered: false,
                             },
                         );
                     } else if let Ok(mut snap) = shared.write() {
@@ -758,6 +792,97 @@ mod tests {
                 .options
                 .look,
             opts_frosted.look
+        );
+    }
+
+    #[test]
+    fn hidden_window_attach_is_deferred_until_shown() {
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WNDCLASSW,
+            WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
+        };
+        use windows_core::w;
+
+        unsafe extern "system" fn test_wnd_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            // SAFETY: Forwards messages to DefWindowProcW.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+
+        struct OwnedWindow(HWND);
+        impl Drop for OwnedWindow {
+            fn drop(&mut self) {
+                if !self.0.0.is_null() {
+                    // SAFETY: Owned test window handle.
+                    let _ = unsafe { DestroyWindow(self.0) };
+                }
+            }
+        }
+
+        // SAFETY: Current executable module handle.
+        let hinstance = unsafe { GetModuleHandleW(None) }.expect("module handle");
+        let class_name = w!("VitrumDeferredAttachRegression");
+        // SAFETY: Registering minimal test window class.
+        unsafe {
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(test_wnd_proc),
+                hInstance: hinstance.into(),
+                lpszClassName: class_name,
+                ..Default::default()
+            });
+        }
+        // Create WITHOUT WS_VISIBLE (mimics GPUI open_window calling set_background_appearance before ShowWindow).
+        // SAFETY: Valid Win32 parameters for test window creation.
+        let win = OwnedWindow(
+            unsafe {
+                CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+                    class_name,
+                    w!("vitrum-hidden-attach"),
+                    WS_POPUP,
+                    100,
+                    100,
+                    120,
+                    80,
+                    None,
+                    None,
+                    Some(hinstance.into()),
+                    None,
+                )
+            }
+            .expect("create hidden test HWND"),
+        );
+        let hwnd = Hwnd::new(win.0.0 as isize).expect("non-null HWND");
+        let mut windows = HashMap::new();
+        let mut global_look = None;
+        let mut look_transition = LookTransition::new(LookParams::default());
+        let mut vibrancy = 0.0;
+        let shared = Arc::new(RwLock::new(SharedSnapshot::default()));
+
+        handle_cmd(
+            EngineCmd::Attach {
+                hwnd,
+                options: GlassOptions::default(),
+            },
+            &mut windows,
+            &mut global_look,
+            &mut look_transition,
+            &mut vibrancy,
+            &shared,
+        );
+
+        let managed = windows.get(&hwnd).expect("hidden window queued");
+        assert!(managed.renderer.is_none());
+        assert!(managed.next_recovery_at.is_some());
+        assert_eq!(
+            managed.status,
+            WindowStatus::Paused(crate::visibility::WindowVisibility::Hidden)
         );
     }
 

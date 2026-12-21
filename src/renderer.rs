@@ -172,6 +172,13 @@ impl GlassRenderer {
         self.capture.is_closed()
     }
 
+    /// Re-applies the window exclusion handle on the active WGC capture session.
+    ///
+    /// Windows 11 `SetWindowExclusionList` ignores windows that were hidden or cloaked when registered.
+    pub fn sync_exclusions(&mut self) -> Result<(), CaptureError> {
+        self.capture.set_excluded_windows(&[self.hwnd])
+    }
+
     /// Requests a minimum WGC capture interval (`IGraphicsCaptureSession5`).
     pub fn set_min_update_interval(&self, interval: Duration) -> bool {
         self.capture.set_min_update_interval(interval)
