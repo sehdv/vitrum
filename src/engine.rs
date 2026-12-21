@@ -533,4 +533,134 @@ mod tests {
         engine.detach(bogus);
         drop(engine);
     }
+    #[test]
+    fn engine_reattach_drops_existing_dcomp_target_before_creating_new_one() {
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SW_SHOWNOACTIVATE,
+            ShowWindow, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+            WS_POPUP, WS_VISIBLE,
+        };
+        use windows_core::w;
+
+        unsafe extern "system" fn test_wnd_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            // SAFETY: Forwards messages to DefWindowProcW.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+
+        struct OwnedWindow(HWND);
+        impl Drop for OwnedWindow {
+            fn drop(&mut self) {
+                if !self.0.0.is_null() {
+                    // SAFETY: Owned test window handle.
+                    let _ = unsafe { DestroyWindow(self.0) };
+                }
+            }
+        }
+
+        // SAFETY: Current executable module handle.
+        let hinstance = unsafe { GetModuleHandleW(None) }.expect("module handle");
+        let class_name = w!("VitrumEngineReattachRegression");
+        // SAFETY: Registering minimal test window class.
+        unsafe {
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(test_wnd_proc),
+                hInstance: hinstance.into(),
+                lpszClassName: class_name,
+                ..Default::default()
+            });
+        }
+        // SAFETY: Creating a small DirectComposition host window.
+        let win = OwnedWindow(
+            unsafe {
+                CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+                    class_name,
+                    w!("vitrum-engine-reattach"),
+                    WS_POPUP | WS_VISIBLE,
+                    100,
+                    100,
+                    120,
+                    80,
+                    None,
+                    None,
+                    Some(hinstance.into()),
+                    None,
+                )
+            }
+            .expect("create test HWND"),
+        );
+        // SAFETY: Show without activating.
+        unsafe {
+            let _ = ShowWindow(win.0, SW_SHOWNOACTIVATE);
+        }
+
+        let hwnd = Hwnd::new(win.0.0 as isize).expect("non-null HWND");
+        let mut windows = HashMap::new();
+        let mut global_look = None;
+        let mut look_transition = LookTransition::new(LookParams::default());
+        let mut vibrancy = 0.0;
+        let shared = Arc::new(RwLock::new(SharedSnapshot::default()));
+
+        let opts_liquid = GlassOptions {
+            look: LookParams::from_preset(GlassPreset::Liquid),
+            ..Default::default()
+        };
+        handle_cmd(
+            EngineCmd::Attach {
+                hwnd,
+                options: opts_liquid,
+            },
+            &mut windows,
+            &mut global_look,
+            &mut look_transition,
+            &mut vibrancy,
+            &shared,
+        );
+
+        // If WGC is unavailable on a headless CI runner, skip the live re-attach assertion.
+        if !windows.contains_key(&hwnd) {
+            return;
+        }
+
+        let opts_frosted = GlassOptions {
+            look: LookParams::from_preset(GlassPreset::Frosted),
+            ..Default::default()
+        };
+        handle_cmd(
+            EngineCmd::Attach {
+                hwnd,
+                options: opts_frosted,
+            },
+            &mut windows,
+            &mut global_look,
+            &mut look_transition,
+            &mut vibrancy,
+            &shared,
+        );
+
+        let status = shared
+            .read()
+            .ok()
+            .and_then(|s| s.statuses.get(&hwnd).copied());
+        assert_ne!(
+            status,
+            Some(WindowStatus::Fallback),
+            "re-attaching same HWND failed with DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED"
+        );
+        assert_eq!(
+            windows
+                .get(&hwnd)
+                .expect("window still attached")
+                .options
+                .look,
+            opts_frosted.look
+        );
+    }
 }
