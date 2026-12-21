@@ -45,6 +45,7 @@ mod config;
 mod contrast;
 mod d3d;
 mod dcomp;
+mod dirty;
 mod dpi;
 mod easing;
 mod engine;
@@ -88,6 +89,7 @@ pub use color::{Oklab, mix_srgb_oklab, oklab_to_srgb, srgb_to_oklab};
 pub use config::{format_look_config, parse_look_config};
 pub use contrast::{AdaptivePalette, adaptive_palette, relative_luminance, wcag_contrast_ratio};
 pub use dcomp::{MAX_SURFACE_DIM, clamp_surface_size, sanitize_dirty_rect};
+pub use dirty::{DEFAULT_BLUR_HALO_PX, dirty_regions_intersect_window, union_window_dirty_rect};
 pub use dpi::{BASE_DPI, dpi_to_scale, scale_lens, scale_rect, window_scale_factor};
 pub use easing::{Easing, Tween};
 pub use engine::GlassEngine;
@@ -127,7 +129,7 @@ pub use types::{
 };
 pub use vibrancy::apply_vibrancy;
 pub use visibility::{WindowVisibility, inspect_window_visibility, rect_fully_covers};
-pub use wgc::{CapturedFrame, MonitorCapture};
+pub use wgc::{CapturedFrame, MonitorCapture, clamp_min_update_interval};
 pub use win_chrome::{
     WindowCornerPref, set_immersive_dark_mode, set_window_border_none, set_window_corner_preference,
 };

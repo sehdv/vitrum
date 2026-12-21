@@ -4,7 +4,8 @@ use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
 use windows::Graphics::Capture::{
-    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureDirtyRegionMode,
+    GraphicsCaptureItem, GraphicsCaptureSession,
 };
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::UI::WindowId;
@@ -53,6 +54,7 @@ pub struct CapturedFrame {
     width: u32,
     height: u32,
     monitor_rect: ScreenRect,
+    dirty_regions: Option<Vec<TextureRegion>>,
 }
 
 impl CapturedFrame {
@@ -78,6 +80,12 @@ impl CapturedFrame {
     #[must_use]
     pub fn texture(&self) -> &ID3D11Texture2D {
         &self.texture
+    }
+
+    /// Changed sub-rectangles since the prior WGC frame when supported by the OS.
+    #[must_use]
+    pub fn dirty_regions(&self) -> Option<&[TextureRegion]> {
+        self.dirty_regions.as_deref()
     }
 }
 
@@ -206,6 +214,10 @@ impl MonitorCapture {
             log::debug!("SetIsBorderRequired(false) unavailable: {err}");
         }
 
+        if let Err(err) = session.SetDirtyRegionMode(GraphicsCaptureDirtyRegionMode::ReportOnly) {
+            log::debug!("SetDirtyRegionMode(ReportOnly) unavailable: {err}");
+        }
+
         let (mode, affinity_guard) = apply_window_exclusions(
             &session,
             &config.excluded_windows,
@@ -244,10 +256,12 @@ impl MonitorCapture {
     }
 
     /// Requests a minimum interval between captured frames (`IGraphicsCaptureSession5`).
+    /// Clamps sub-millisecond intervals to `1 ms` to avoid Windows 11 24H2's `0 ms` ~60 Hz fallback bug.
     /// Returns `true` if the OS accepted the pacing interval.
     pub fn set_min_update_interval(&self, interval: Duration) -> bool {
+        let safe_interval = clamp_min_update_interval(interval);
         self.session
-            .SetMinUpdateInterval(duration_to_winrt_timespan(interval))
+            .SetMinUpdateInterval(duration_to_winrt_timespan(safe_interval))
             .is_ok()
     }
 
@@ -286,12 +300,14 @@ impl MonitorCapture {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: `texture` is a valid D3D11 texture backed by `frame`.
         unsafe { texture.GetDesc(&mut desc) };
+        let dirty_regions = extract_dirty_regions(&frame, desc.Width, desc.Height);
         Ok(Some(CapturedFrame {
             _frame: frame,
             texture,
             width: desc.Width,
             height: desc.Height,
             monitor_rect: self.monitor_rect,
+            dirty_regions,
         }))
     }
 
@@ -327,12 +343,14 @@ impl MonitorCapture {
                     let mut desc = D3D11_TEXTURE2D_DESC::default();
                     // SAFETY: `texture` is a valid D3D11 texture backed by `frame`.
                     unsafe { texture.GetDesc(&mut desc) };
+                    let dirty_regions = extract_dirty_regions(&frame, desc.Width, desc.Height);
                     return Ok(CapturedFrame {
                         _frame: frame,
                         texture,
                         width: desc.Width,
                         height: desc.Height,
                         monitor_rect: self.monitor_rect,
+                        dirty_regions,
                     });
                 }
                 Err(_) if Instant::now() < deadline => {
@@ -481,6 +499,43 @@ fn query_session_exclusions(session: &GraphicsCaptureSession) -> Option<Vec<Hwnd
     Some(out)
 }
 
+/// Clamps WGC `MinUpdateInterval` to at least `1 ms` to avoid Windows 11 24H2's 0 ms ~60 Hz fallback bug.
+#[must_use]
+pub fn clamp_min_update_interval(interval: Duration) -> Duration {
+    interval.max(Duration::from_millis(1))
+}
+
+fn extract_dirty_regions(
+    frame: &Direct3D11CaptureFrame,
+    frame_w: u32,
+    frame_h: u32,
+) -> Option<Vec<TextureRegion>> {
+    let regions = frame.DirtyRegions().ok()?;
+    let mut out = Vec::new();
+    for rect in regions {
+        if rect.Width <= 0 || rect.Height <= 0 {
+            continue;
+        }
+        let x0 = rect.X.max(0) as u32;
+        let y0 = rect.Y.max(0) as u32;
+        let x1 = rect.X.saturating_add(rect.Width).max(0) as u32;
+        let y1 = rect.Y.saturating_add(rect.Height).max(0) as u32;
+        let cx0 = x0.min(frame_w);
+        let cy0 = y0.min(frame_h);
+        let cx1 = x1.min(frame_w);
+        let cy1 = y1.min(frame_h);
+        if cx1 > cx0 && cy1 > cy0 {
+            out.push(TextureRegion {
+                x: cx0,
+                y: cy0,
+                width: cx1 - cx0,
+                height: cy1 - cy0,
+            });
+        }
+    }
+    Some(out)
+}
+
 /// Converts a `Duration` into WinRT `TimeSpan` (100-nanosecond ticks), saturating at `i64::MAX`.
 pub(crate) fn duration_to_winrt_timespan(duration: Duration) -> windows::Foundation::TimeSpan {
     let ticks_u128 = duration.as_nanos() / 100;
@@ -516,5 +571,21 @@ mod tests {
             let _ = iter.MoveNext();
         }
         assert_eq!(collected, vec![0x1001, 0x2002]);
+    }
+
+    #[test]
+    fn clamp_min_update_interval_prevents_zero_fallback_bug() {
+        assert_eq!(
+            clamp_min_update_interval(Duration::ZERO),
+            Duration::from_millis(1)
+        );
+        assert_eq!(
+            clamp_min_update_interval(Duration::from_micros(250)),
+            Duration::from_millis(1)
+        );
+        assert_eq!(
+            clamp_min_update_interval(Duration::from_millis(16)),
+            Duration::from_millis(16)
+        );
     }
 }
