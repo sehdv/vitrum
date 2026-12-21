@@ -5,6 +5,9 @@ edition = "2024"
 license = "MIT"
 description = "Real-time liquid and frosted glass backdrop engine for Windows (WGC + D3D11 + DirectComposition)"
 repository = "https://github.com/sehdv/vitrum"
+readme = "README.md"
+keywords = ["windows", "glass", "directcomposition", "blur", "d3d11"]
+categories = ["gui", "os::windows-apis", "rendering"]
 
 [dependencies]
 log = "0.4"
@@ -32,10 +35,12 @@ features = [
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_Power",
+    "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_System_WinRT",
     "Win32_System_WinRT_Direct3D11",
     "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ]
