@@ -406,4 +406,94 @@ mod tests {
         let right_idx = (row * ow as usize + (ow - 1) as usize) * 4;
         assert!(out_bgra[right_idx + 1] > 200 && out_bgra[right_idx + 2] < 40);
     }
+    #[test]
+    fn blur_pyramid_sanitizes_non_finite_offset() {
+        let ctx = D3dContext::new().expect("D3D11 device");
+        let w = 64u32;
+        let h = 64u32;
+        let mut pixels: Vec<u8> = Vec::with_capacity((w * h * 4) as usize);
+        for _y in 0..h {
+            for x in 0..w {
+                if x < w / 2 {
+                    pixels.extend_from_slice(&[0u8, 0, 255, 255]); // BGRA red
+                } else {
+                    pixels.extend_from_slice(&[0u8, 255, 0, 255]); // BGRA green
+                }
+            }
+        }
+
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: pixels.as_ptr().cast(),
+            SysMemPitch: w * 4,
+            SysMemSlicePitch: 0,
+        };
+        let mut src_tex = None;
+        // SAFETY: `pixels` holds `w * h * 4` BGRA bytes matching `desc` and `init`.
+        unsafe {
+            ctx.device
+                .CreateTexture2D(&desc, Some(&init), Some(&mut src_tex))
+        }
+        .expect("create source texture");
+        let src_tex = src_tex.expect("non-null source texture");
+
+        let mut src_srv = None;
+        // SAFETY: `src_tex` has `D3D11_BIND_SHADER_RESOURCE`.
+        unsafe {
+            ctx.device
+                .CreateShaderResourceView(&src_tex, None, Some(&mut src_srv))
+        }
+        .expect("create source SRV");
+        let src_srv = src_srv.expect("non-null source SRV");
+
+        let mut pyramid = BlurPyramid::new(&ctx.device).expect("create blur pyramid");
+        for bad_offset in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let (_srv, out_tex, (ow, oh)) = pyramid
+                .run(
+                    &ctx.device,
+                    &ctx.context,
+                    &src_srv,
+                    (w, h),
+                    [0.0, 0.0, 1.0, 1.0],
+                    (w, h),
+                    2,
+                    bad_offset,
+                )
+                .expect("run blur pyramid with non-finite offset");
+            let out_bgra = ctx
+                .readback_region_bgra(
+                    out_tex,
+                    TextureRegion {
+                        x: 0,
+                        y: 0,
+                        width: ow,
+                        height: oh,
+                    },
+                )
+                .expect("readback blurred output");
+            let row = (oh / 2) as usize;
+            let right_idx = (row * ow as usize + (ow - 1) as usize) * 4;
+            let right_g = out_bgra[right_idx + 1];
+            let right_r = out_bgra[right_idx + 2];
+            assert!(
+                right_g > 200 && right_r < 40,
+                "non-finite offset {bad_offset} corrupted right-side green pixel to RGB=({right_r},{right_g},{})",
+                out_bgra[right_idx]
+            );
+        }
+    }
 }
