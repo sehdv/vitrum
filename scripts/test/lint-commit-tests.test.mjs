@@ -60,3 +60,38 @@ test('per-commit test gate rejects newly added #[ignore] or .skip() unless expli
   });
   assert.equal(justified.ok, true);
 });
+
+test('per-commit test gate enforces test coverage for root src/ and recognizes root tests/', () => {
+  const missingForRootSrc = checkCommitDiffHasTests({
+    subject: 'feat(wgc): update capture',
+    files: ['src/wgc.rs'],
+    addedLines: ['pub fn capture() {}'],
+    removedLines: [],
+  });
+  assert.equal(missingForRootSrc.ok, false);
+  assert.match(missingForRootSrc.errors.join('\n'), /without accompanying tests/i);
+
+  const missingForD3d = checkCommitDiffHasTests({
+    subject: 'fix(d3d): adjust readback',
+    files: ['src/d3d.rs'],
+    addedLines: ['let x = 1;'],
+    removedLines: [],
+  });
+  assert.equal(missingForD3d.ok, false);
+
+  const pairedWithRootTests = checkCommitDiffHasTests({
+    subject: 'feat(types): add rect helper',
+    files: ['src/types.rs', 'tests/types.rs'],
+    addedLines: ['pub fn helper() {}', 'fn helper_works() {}'],
+    removedLines: [],
+  });
+  assert.equal(pairedWithRootTests.ok, true);
+
+  const pairedWithInlineTest = checkCommitDiffHasTests({
+    subject: 'feat(wgc): add helper',
+    files: ['src/wgc.rs'],
+    addedLines: ['pub fn helper() {}', '#[test]', 'fn helper_works() {}'],
+    removedLines: [],
+  });
+  assert.equal(pairedWithInlineTest.ok, true);
+});

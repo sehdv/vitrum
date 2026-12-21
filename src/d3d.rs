@@ -218,4 +218,24 @@ mod tests {
         assert!(copy_mapped_rows(buf.as_ptr(), usize::MAX, usize::MAX, 1).is_err());
         assert!(copy_mapped_rows(buf.as_ptr(), usize::MAX, 1024, usize::MAX).is_err());
     }
+    #[test]
+    fn copy_mapped_rows_rejects_row_pitch_height_overflow() {
+        let buf = [1u8, 2, 3, 4];
+        assert!(
+            copy_mapped_rows(buf.as_ptr(), (usize::MAX / 2) + 1, 0, 3).is_err(),
+            "height * row_pitch overflow must return Err instead of overflowing"
+        );
+        assert!(
+            copy_mapped_rows(buf.as_ptr(), isize::MAX as usize, 0, 2).is_err(),
+            "height * row_pitch exceeding isize::MAX must return Err"
+        );
+        assert_eq!(
+            copy_mapped_rows(buf.as_ptr(), 4, 1, 0).expect("zero-height copy"),
+            Vec::<u8>::new()
+        );
+        assert_eq!(
+            copy_mapped_rows(buf.as_ptr(), 4, 1, 1).expect("1x1 copy"),
+            vec![1, 2, 3, 4]
+        );
+    }
 }
