@@ -63,6 +63,18 @@ jobs:
       - name: Rust tests - d3d readback
         if: hashFiles('Cargo.toml') != ''
         run: "cargo test --lib d3d::"
+      - name: Rust tests - shader compilation
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib shader::"
+      - name: Rust tests - blur pyramid
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib blur::"
+      - name: Rust tests - directcomposition
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib dcomp::"
+      - name: Rust tests - presenter
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib presenter::"
       - name: Rust tests - wgc capture
         if: hashFiles('Cargo.toml') != ''
         run: "cargo test --lib wgc::"

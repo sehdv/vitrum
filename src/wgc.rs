@@ -230,6 +230,14 @@ impl MonitorCapture {
         self.monitor_rect
     }
 
+    pub(crate) fn device(&self) -> &windows::Win32::Graphics::Direct3D11::ID3D11Device {
+        &self.d3d.device
+    }
+
+    pub(crate) fn context(&self) -> &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext {
+        &self.d3d.context
+    }
+
     /// Polls for the next captured frame until one arrives or `timeout` elapses.
     pub fn next_frame(&self, timeout: Duration) -> Result<CapturedFrame, CaptureError> {
         let deadline = Instant::now() + timeout;
