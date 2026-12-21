@@ -1,0 +1,273 @@
+//! End-to-end single-window glass renderer: WGC capture -> Dual-Kawase blur -> Vitrum glass
+//! pixel shader -> lower-target DirectComposition swap chain.
+
+use std::ffi::c_void;
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+
+use crate::blur::BlurPyramid;
+use crate::d3d::SrvCache;
+use crate::dcomp::DirectCompPresenter;
+use crate::glass_shader::{GlassConstants, GlassPipeline};
+use crate::lens::{LensBank, LensSpec};
+use crate::look::{GlassPreset, LookParams};
+use crate::presenter::window_uv_rect;
+use crate::shape::{DropShadow, GlassShape};
+use crate::types::{CaptureConfig, CaptureError, CaptureMode, Hwnd, ScreenRect};
+use crate::wgc::{CapturedFrame, MonitorCapture};
+
+/// Per-window glass configuration options.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlassOptions {
+    pub look: LookParams,
+    pub shape: GlassShape,
+    pub shadow: DropShadow,
+    /// Interactive cursor specular sheen intensity (`0.0` = disabled, `1.0` = bright).
+    pub cursor_sheen: f32,
+}
+
+impl Default for GlassOptions {
+    fn default() -> Self {
+        Self {
+            look: LookParams::default(),
+            shape: GlassShape::default(),
+            shadow: DropShadow::default(),
+            cursor_sheen: 0.35,
+        }
+    }
+}
+
+/// Renders live liquid and frosted glass behind a single Win32 `HWND`.
+pub struct GlassRenderer {
+    hwnd: Hwnd,
+    capture: MonitorCapture,
+    blur: BlurPyramid,
+    glass: GlassPipeline,
+    dcomp: DirectCompPresenter,
+    srv_cache: SrvCache,
+    options: GlassOptions,
+    lenses: LensBank,
+    backdrop_luma: f32,
+    cursor_px: Option<[f32; 2]>,
+    last_frame: Option<CapturedFrame>,
+    last_window_rect: Option<ScreenRect>,
+    dirty: bool,
+    started_at: Instant,
+    last_tick: Instant,
+}
+
+impl GlassRenderer {
+    /// Attaches a full liquid/frosted glass pipeline to `hwnd`'s lower DirectComposition target.
+    pub fn attach(
+        hwnd: Hwnd,
+        mut capture_config: CaptureConfig,
+        options: GlassOptions,
+    ) -> Result<Self, CaptureError> {
+        if !capture_config.excluded_windows.contains(&hwnd) {
+            capture_config.excluded_windows.push(hwnd);
+        }
+        let capture = MonitorCapture::start_for_window(Some(hwnd), capture_config)?;
+        let win_rect = query_window_rect(hwnd)?;
+        let device = capture.device();
+        let dcomp = DirectCompPresenter::new(device, hwnd, win_rect.width(), win_rect.height())?;
+        let blur = BlurPyramid::new(device)?;
+        let glass = GlassPipeline::new(device)?;
+        let now = Instant::now();
+
+        Ok(Self {
+            hwnd,
+            capture,
+            blur,
+            glass,
+            dcomp,
+            srv_cache: SrvCache::new(6),
+            options,
+            lenses: LensBank::new(),
+            backdrop_luma: 0.5,
+            cursor_px: None,
+            last_frame: None,
+            last_window_rect: None,
+            dirty: true,
+            started_at: now,
+            last_tick: now,
+        })
+    }
+
+    /// Returns the active capture exclusion mode.
+    #[must_use]
+    pub fn mode(&self) -> CaptureMode {
+        self.capture.mode()
+    }
+
+    /// Updates optical look parameters.
+    pub fn set_look(&mut self, look: LookParams) {
+        if self.options.look != look {
+            self.options.look = look;
+            self.dirty = true;
+        }
+    }
+
+    /// Applies a curated [`GlassPreset`].
+    pub fn set_preset(&mut self, preset: GlassPreset) {
+        self.set_look(LookParams::from_preset(preset));
+    }
+
+    /// Updates full [`GlassOptions`] (look, shape, shadow, cursor sheen).
+    pub fn set_options(&mut self, options: GlassOptions) {
+        if self.options != options {
+            self.options = options;
+            self.dirty = true;
+        }
+    }
+
+    /// Sets or fades out a dynamic refractive lens (`slot` in `0..MAX_LENSES`).
+    pub fn set_lens(&mut self, slot: usize, spec: Option<LensSpec>) {
+        self.lenses.set(slot, spec);
+        self.dirty = true;
+    }
+
+    /// Updates window-local cursor coordinates (in physical pixels) for interactive rim sheen.
+    pub fn set_cursor(&mut self, cursor_px: Option<[f32; 2]>) {
+        if self.cursor_px != cursor_px {
+            self.cursor_px = cursor_px;
+            self.dirty = true;
+        }
+    }
+
+    /// Updates the estimated backdrop luminance (`0.0..=1.0`) used by `ToneMode::Auto`.
+    pub fn set_backdrop_luma(&mut self, luma: f32) {
+        if luma.is_finite() {
+            let clamped = luma.clamp(0.0, 1.0);
+            if (self.backdrop_luma - clamped).abs() > 0.005 {
+                self.backdrop_luma = clamped;
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Returns `true` if any lens spring animation is currently in motion.
+    #[must_use]
+    pub fn is_animating(&self) -> bool {
+        self.lenses.is_animating()
+    }
+
+    /// Renders one glass frame if a new capture frame arrived, window bounds changed, or
+    /// parameters/lenses changed. Returns `Ok(true)` if a frame was presented, `Ok(false)` if
+    /// skipped (zero GPU work when idle).
+    pub fn render_frame(&mut self, wait_timeout: Option<Duration>) -> Result<bool, CaptureError> {
+        let now = Instant::now();
+        let dt = now.saturating_duration_since(self.last_tick).as_secs_f32();
+        self.last_tick = now;
+
+        let animating = self.lenses.step(dt);
+        let win_rect = query_window_rect(self.hwnd)?;
+        let bounds_changed = self.last_window_rect != Some(win_rect);
+
+        let mut got_new_frame = false;
+        if let Some(frame) = self.capture.try_latest_frame()? {
+            self.last_frame = Some(frame);
+            got_new_frame = true;
+        } else if self.last_frame.is_none()
+            && let Some(timeout) = wait_timeout
+        {
+            self.last_frame = Some(self.capture.next_frame(timeout)?);
+            got_new_frame = true;
+        }
+
+        if !got_new_frame && !bounds_changed && !self.dirty && !animating {
+            return Ok(false);
+        }
+
+        let Some(frame) = self.last_frame.as_ref() else {
+            return Ok(false);
+        };
+
+        let win_w = win_rect.width().max(1);
+        let win_h = win_rect.height().max(1);
+        let device = self.capture.device().clone();
+        let context = self.capture.context().clone();
+        self.dcomp.resize(&device, win_w, win_h)?;
+
+        let uv_rect = window_uv_rect(
+            win_rect,
+            frame.monitor_rect(),
+            (frame.width(), frame.height()),
+        )
+        .ok_or(CaptureError::EmptyRegion)?;
+
+        let sharp_srv = self.srv_cache.get_or_create(&device, frame.texture())?;
+        let resolved_look = self.options.look.resolve(self.backdrop_luma);
+        let blur_srv = if resolved_look.blur_passes == 0 {
+            sharp_srv.clone()
+        } else {
+            let (srv, _, _) = self.blur.run(
+                &device,
+                &context,
+                &sharp_srv,
+                (frame.width(), frame.height()),
+                uv_rect,
+                self.dcomp.size(),
+                resolved_look.blur_passes,
+                resolved_look.blur_offset,
+            )?;
+            srv.clone()
+        };
+
+        let resolved_shape = self.options.shape.resolve(win_w, win_h);
+        let (gpu_lenses, lens_count) = self.lenses.pack_gpu();
+        let constants = GlassConstants::build(
+            self.dcomp.size(),
+            uv_rect,
+            resolved_shape,
+            self.options.shadow,
+            resolved_look,
+            gpu_lenses,
+            lens_count,
+            self.cursor_px,
+            self.options.cursor_sheen,
+            self.started_at.elapsed().as_secs_f32(),
+        );
+
+        let rtv = self.dcomp.backbuffer_rtv()?;
+        self.glass.draw(
+            &context,
+            rtv,
+            &sharp_srv,
+            &blur_srv,
+            self.dcomp.size(),
+            &constants,
+        )?;
+        self.dcomp.present()?;
+
+        self.last_window_rect = Some(win_rect);
+        self.dirty = false;
+        Ok(true)
+    }
+}
+
+fn query_window_rect(hwnd: Hwnd) -> Result<ScreenRect, CaptureError> {
+    let mut rc = RECT::default();
+    // SAFETY: `hwnd` is the attached window handle.
+    unsafe { GetWindowRect(HWND(hwnd.0 as *mut c_void), &mut rc) }
+        .map_err(|e| CaptureError::win("GetWindowRect", e))?;
+    Ok(ScreenRect {
+        left: rc.left,
+        top: rc.top,
+        right: rc.right,
+        bottom: rc.bottom,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glass_options_defaults_to_liquid_preset_with_cursor_sheen() {
+        let opts = GlassOptions::default();
+        assert_eq!(opts.look, LookParams::from_preset(GlassPreset::Liquid));
+        assert!(opts.cursor_sheen > 0.0 && opts.cursor_sheen <= 1.0);
+    }
+}

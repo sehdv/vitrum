@@ -69,6 +69,24 @@ jobs:
       - name: Rust tests - blur pyramid
         if: hashFiles('Cargo.toml') != ''
         run: "cargo test --lib blur::"
+      - name: Rust tests - look & presets
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib look::"
+      - name: Rust tests - shape & sdf
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib shape::"
+      - name: Rust tests - spring physics
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib spring::"
+      - name: Rust tests - lenses
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib lens::"
+      - name: Rust tests - glass shader
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib glass_shader::"
+      - name: Rust tests - renderer
+        if: hashFiles('Cargo.toml') != ''
+        run: "cargo test --lib renderer::"
       - name: Rust tests - directcomposition
         if: hashFiles('Cargo.toml') != ''
         run: "cargo test --lib dcomp::"
