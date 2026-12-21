@@ -149,7 +149,7 @@ impl MonitorCapture {
         }
 
         let monitor_rect = query_monitor_rect(hmonitor)?;
-        let d3d = D3dContext::new()?;
+        let d3d = D3dContext::new_for_monitor(Some(hmonitor))?;
 
         let interop: IGraphicsCaptureItemInterop =
             windows_core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
