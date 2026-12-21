@@ -11,9 +11,13 @@ use crate::lens::LensSpec;
 use crate::look::{GlassPreset, LookParams};
 use crate::luma::{BackdropReading, BackdropTracker};
 use crate::metrics::{GlassMetrics, MetricsCollector, WindowStatus};
+use crate::monitor::{MonitorTracker, query_window_monitor};
 use crate::power::{PowerPolicy, PowerSource, query_power_source};
+use crate::recovery::{RecoveryBackoff, is_device_lost};
 use crate::renderer::{GlassOptions, GlassRenderer};
+use crate::transition::LookTransition;
 use crate::types::{CaptureConfig, CaptureMode, Hwnd};
+use crate::vibrancy::apply_vibrancy;
 use crate::visibility::inspect_window_visibility;
 
 enum EngineCmd {
@@ -23,6 +27,8 @@ enum EngineCmd {
     },
     Detach(Hwnd),
     SetGlobalLook(LookParams),
+    TransitionGlobalLook(LookParams),
+    SetVibrancy(f32),
     SetWindowOptions {
         hwnd: Hwnd,
         options: GlassOptions,
@@ -99,6 +105,21 @@ impl GlassEngine {
         self.set_look(LookParams::from_preset(preset));
     }
 
+    /// Smoothly transitions all attached windows toward `look` via a critically-damped spring.
+    pub fn transition_look(&self, look: LookParams) {
+        let _ = self.tx.send(EngineCmd::TransitionGlobalLook(look));
+    }
+
+    /// Smoothly transitions all attached windows toward a curated [`GlassPreset`].
+    pub fn transition_preset(&self, preset: GlassPreset) {
+        self.transition_look(LookParams::from_preset(preset));
+    }
+
+    /// Sets wallpaper-adaptive vibrant tint strength (`0.0` = off, `1.0` = strong).
+    pub fn set_vibrancy(&self, strength: f32) {
+        let _ = self.tx.send(EngineCmd::SetVibrancy(strength));
+    }
+
     /// Updates full [`GlassOptions`] for a specific attached window.
     pub fn set_window_options(&self, hwnd: Hwnd, options: GlassOptions) {
         let _ = self.tx.send(EngineCmd::SetWindowOptions { hwnd, options });
@@ -151,7 +172,11 @@ impl Drop for GlassEngine {
 
 struct ManagedWindow {
     renderer: GlassRenderer,
+    options: GlassOptions,
     tracker: BackdropTracker,
+    monitor: MonitorTracker,
+    recovery: RecoveryBackoff,
+    next_recovery_at: Option<Instant>,
     status: WindowStatus,
     last_render: Instant,
     frame_counter: u64,
@@ -161,25 +186,55 @@ struct ManagedWindow {
 fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, policy: PowerPolicy) {
     let mut windows: HashMap<Hwnd, ManagedWindow> = HashMap::new();
     let mut global_look: Option<LookParams> = None;
+    let mut look_transition = LookTransition::new(LookParams::default());
+    let mut vibrancy_strength: f32 = 0.0;
     let mut metrics = MetricsCollector::default();
     let mut power = query_power_source();
     let mut last_power_check = Instant::now();
+    let mut last_step = Instant::now();
 
     loop {
-        let sleep_dur = compute_worker_sleep(&windows, policy, power);
+        let sleep_dur = compute_worker_sleep(&windows, look_transition.is_active(), policy, power);
         match rx.recv_timeout(sleep_dur) {
             Ok(cmd) => {
-                if !handle_cmd(cmd, &mut windows, &mut global_look, &shared) {
+                if !handle_cmd(
+                    cmd,
+                    &mut windows,
+                    &mut global_look,
+                    &mut look_transition,
+                    &mut vibrancy_strength,
+                    &shared,
+                ) {
                     break;
                 }
                 while let Ok(more) = rx.try_recv() {
-                    if !handle_cmd(more, &mut windows, &mut global_look, &shared) {
+                    if !handle_cmd(
+                        more,
+                        &mut windows,
+                        &mut global_look,
+                        &mut look_transition,
+                        &mut vibrancy_strength,
+                        &shared,
+                    ) {
                         return;
                     }
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+
+        let dt = last_step.elapsed().as_secs_f32();
+        last_step = Instant::now();
+        if look_transition.is_active() {
+            look_transition.step(dt);
+            let cur_look = look_transition.current();
+            global_look = Some(cur_look);
+            for win in windows.values_mut() {
+                win.options.look = cur_look;
+                let effective = apply_vibrancy(cur_look, win.tracker.reading(), vibrancy_strength);
+                win.renderer.set_look(effective);
+            }
         }
 
         if last_power_check.elapsed() >= Duration::from_secs(2) {
@@ -203,7 +258,43 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                 continue;
             }
 
-            let animating = win.renderer.is_animating();
+            if let Some(mon) = query_window_monitor(hwnd)
+                && win.monitor.update(mon)
+                && let Ok(reattached) =
+                    GlassRenderer::attach(hwnd, CaptureConfig::default(), win.options)
+            {
+                win.renderer = reattached;
+                win.last_pacing = None;
+            }
+
+            if let Some(retry_at) = win.next_recovery_at {
+                if Instant::now() < retry_at {
+                    metrics.record_skipped();
+                    continue;
+                }
+                match GlassRenderer::attach(hwnd, CaptureConfig::default(), win.options) {
+                    Ok(reattached) => {
+                        win.renderer = reattached;
+                        win.recovery.reset();
+                        win.next_recovery_at = None;
+                        win.last_pacing = None;
+                        win.status = WindowStatus::Running;
+                    }
+                    Err(_) => {
+                        if let Some(delay) = win.recovery.next_delay() {
+                            win.next_recovery_at = Some(Instant::now() + delay);
+                            win.status = WindowStatus::Recovering;
+                        } else {
+                            win.status = WindowStatus::Fallback;
+                            win.next_recovery_at = None;
+                            destroyed.push(hwnd);
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            let animating = win.renderer.is_animating() || look_transition.is_active();
             let fps = policy.target_fps(vis, power, animating);
             max_fps = max_fps.max(fps);
             let Some(interval) = policy.frame_interval(vis, power, animating) else {
@@ -226,6 +317,7 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                 Ok(true) => {
                     let us = t0.elapsed().as_micros() as u64;
                     metrics.record_rendered(us);
+                    win.recovery.reset();
                     win.status = WindowStatus::Running;
                     win.last_render = Instant::now();
                     win.frame_counter = win.frame_counter.saturating_add(1);
@@ -237,6 +329,11 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                     {
                         let reading = win.tracker.ingest_bgra(&sample);
                         win.renderer.set_backdrop_luma(reading.luma);
+                        if vibrancy_strength > 0.001 {
+                            let effective =
+                                apply_vibrancy(win.options.look, reading, vibrancy_strength);
+                            win.renderer.set_look(effective);
+                        }
                     }
                 }
                 Ok(false) => {
@@ -246,13 +343,28 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                 }
                 Err(err) => {
                     log::warn!("vitrum render_frame error for {hwnd:?}: {err}");
-                    win.status = WindowStatus::Recovering;
+                    if is_device_lost(&err) {
+                        if let Some(delay) = win.recovery.next_delay() {
+                            win.next_recovery_at = Some(Instant::now() + delay);
+                            win.status = WindowStatus::Recovering;
+                        } else {
+                            win.status = WindowStatus::Fallback;
+                            destroyed.push(hwnd);
+                        }
+                    } else {
+                        win.status = WindowStatus::Recovering;
+                    }
                 }
             }
         }
 
         for hwnd in destroyed {
-            windows.remove(&hwnd);
+            if let Some(removed) = windows.remove(&hwnd)
+                && removed.status == WindowStatus::Fallback
+                && let Ok(mut snap) = shared.write()
+            {
+                snap.statuses.insert(hwnd, WindowStatus::Fallback);
+            }
         }
 
         metrics.update_state(windows.len(), active_mode, max_fps);
@@ -264,6 +376,8 @@ fn handle_cmd(
     cmd: EngineCmd,
     windows: &mut HashMap<Hwnd, ManagedWindow>,
     global_look: &mut Option<LookParams>,
+    look_transition: &mut LookTransition,
+    vibrancy_strength: &mut f32,
     shared: &Arc<RwLock<SharedSnapshot>>,
 ) -> bool {
     match cmd {
@@ -277,7 +391,11 @@ fn handle_cmd(
                         hwnd,
                         ManagedWindow {
                             renderer,
+                            options,
                             tracker: BackdropTracker::default(),
+                            monitor: MonitorTracker::new(query_window_monitor(hwnd)),
+                            recovery: RecoveryBackoff::default(),
+                            next_recovery_at: None,
                             status: WindowStatus::Running,
                             last_render: Instant::now() - Duration::from_secs(1),
                             frame_counter: 0,
@@ -304,14 +422,42 @@ fn handle_cmd(
         }
         EngineCmd::SetGlobalLook(look) => {
             *global_look = Some(look);
+            *look_transition = LookTransition::new(look);
             for win in windows.values_mut() {
-                win.renderer.set_look(look);
+                win.options.look = look;
+                let effective = apply_vibrancy(look, win.tracker.reading(), *vibrancy_strength);
+                win.renderer.set_look(effective);
+            }
+            true
+        }
+        EngineCmd::TransitionGlobalLook(look) => {
+            if global_look.is_none() {
+                *look_transition = LookTransition::new(LookParams::default());
+            }
+            look_transition.transition_to(look);
+            true
+        }
+        EngineCmd::SetVibrancy(strength) => {
+            *vibrancy_strength = if strength.is_finite() {
+                strength.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            for win in windows.values_mut() {
+                let effective =
+                    apply_vibrancy(win.options.look, win.tracker.reading(), *vibrancy_strength);
+                win.renderer.set_look(effective);
             }
             true
         }
         EngineCmd::SetWindowOptions { hwnd, options } => {
             if let Some(win) = windows.get_mut(&hwnd) {
-                win.renderer.set_options(options);
+                win.options = options;
+                let effective =
+                    apply_vibrancy(options.look, win.tracker.reading(), *vibrancy_strength);
+                let mut opts = options;
+                opts.look = effective;
+                win.renderer.set_options(opts);
             }
             true
         }
@@ -333,13 +479,14 @@ fn handle_cmd(
 
 fn compute_worker_sleep(
     windows: &HashMap<Hwnd, ManagedWindow>,
+    transitioning: bool,
     policy: PowerPolicy,
     power: PowerSource,
 ) -> Duration {
     if windows.is_empty() {
         return Duration::from_millis(50);
     }
-    let any_anim = windows.values().any(|w| w.renderer.is_animating());
+    let any_anim = transitioning || windows.values().any(|w| w.renderer.is_animating());
     if any_anim {
         return Duration::from_millis(8);
     }

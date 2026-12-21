@@ -5,47 +5,59 @@
 //! fallback) and BGRA8 region readback.
 
 mod blur;
+mod color;
 pub mod components;
 mod config;
 mod contrast;
 mod d3d;
 mod dcomp;
 mod dpi;
+mod easing;
 mod engine;
 mod glass_shader;
+mod hit_region;
 mod lens;
 mod look;
 mod luma;
 mod metrics;
+mod monitor;
 mod power;
 mod presenter;
+mod preset_registry;
 mod recovery;
 mod renderer;
 mod shader;
 mod shape;
 mod spring;
+mod transition;
 mod types;
 mod vibrancy;
 mod visibility;
 mod wgc;
 
 pub use blur::{MAX_BLUR_LEVELS, compute_mip_dimensions};
+pub use color::{Oklab, mix_srgb_oklab, oklab_to_srgb, srgb_to_oklab};
 pub use config::{format_look_config, parse_look_config};
 pub use contrast::{AdaptivePalette, adaptive_palette, relative_luminance, wcag_contrast_ratio};
 pub use dcomp::{MAX_SURFACE_DIM, clamp_surface_size};
 pub use dpi::{BASE_DPI, dpi_to_scale, scale_lens, scale_rect, window_scale_factor};
+pub use easing::{Easing, Tween};
 pub use engine::GlassEngine;
 pub use glass_shader::GlassConstants;
+pub use hit_region::{HitRegion, HitRegionMap};
 pub use lens::{GpuLens, LensBank, LensSpec, MAX_LENSES};
 pub use look::{GlassPreset, LookParams, ResolvedLook, ToneMode};
 pub use luma::{BackdropReading, BackdropTracker, extract_dominant_rgb};
 pub use metrics::{GlassMetrics, MetricsCollector, WindowStatus};
+pub use monitor::{MonitorSnapshot, MonitorTracker, query_window_monitor};
 pub use power::{PowerPolicy, PowerSource, query_power_source};
 pub use presenter::{BlurBackdrop, window_uv_rect};
+pub use preset_registry::PresetRegistry;
 pub use recovery::{RecoveryBackoff, is_device_lost};
 pub use renderer::{GlassOptions, GlassRenderer};
 pub use shape::{CornerStyle, DropShadow, GlassShape, ResolvedShape, sdf_rounded_box};
 pub use spring::{Spring1D, SpringRect};
+pub use transition::LookTransition;
 pub use types::{
     CaptureConfig, CaptureError, CaptureMode, Hwnd, RegionStats, ScreenRect, TextureRegion,
     compute_bgra_stats, crop_screen_rect_to_texture, split_horizontal_bgra_stats,
