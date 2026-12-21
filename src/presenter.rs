@@ -7,12 +7,13 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_VIEWPORT, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11SamplerState,
+    D3D11_VIEWPORT, ID3D11DeviceContext, ID3D11PixelShader, ID3D11SamplerState,
     ID3D11ShaderResourceView, ID3D11VertexShader,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
 use crate::blur::BlurPyramid;
+use crate::d3d::SrvCache;
 use crate::dcomp::DirectCompPresenter;
 use crate::shader::{
     FULLSCREEN_VS_HLSL, create_linear_clamp_sampler, create_pixel_shader, create_vertex_shader,
@@ -62,6 +63,7 @@ pub struct BlurBackdrop {
     capture: MonitorCapture,
     blur: BlurPyramid,
     dcomp: DirectCompPresenter,
+    srv_cache: SrvCache,
     vs: ID3D11VertexShader,
     ps_blit: ID3D11PixelShader,
     sampler: ID3D11SamplerState,
@@ -87,6 +89,7 @@ impl BlurBackdrop {
             capture,
             blur,
             dcomp,
+            srv_cache: SrvCache::new(8),
             vs,
             ps_blit,
             sampler,
@@ -123,7 +126,7 @@ impl BlurBackdrop {
         )
         .ok_or(CaptureError::EmptyRegion)?;
 
-        let src_srv = create_srv(&device, frame.texture())?;
+        let src_srv = self.srv_cache.get_or_create(&device, frame.texture())?;
         let (blurred_srv, _tex, _dim) = self.blur.run(
             &device,
             &context,
@@ -183,17 +186,6 @@ fn query_window_rect(hwnd: Hwnd) -> Result<ScreenRect, CaptureError> {
         right: rc.right,
         bottom: rc.bottom,
     })
-}
-
-fn create_srv(
-    device: &ID3D11Device,
-    texture: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
-) -> Result<ID3D11ShaderResourceView, CaptureError> {
-    let mut srv = None;
-    // SAFETY: `texture` is a captured BGRA8 frame texture with shader-resource bind support.
-    unsafe { device.CreateShaderResourceView(texture, None, Some(&mut srv)) }
-        .map_err(|e| CaptureError::win("CreateShaderResourceView(capture)", e))?;
-    srv.ok_or(CaptureError::Unsupported("capture SRV null"))
 }
 
 #[cfg(test)]

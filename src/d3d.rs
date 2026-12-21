@@ -7,7 +7,8 @@ use windows::Win32::Graphics::Direct3D::{
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
     D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11ShaderResourceView,
+    ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
@@ -18,6 +19,58 @@ use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDev
 use windows_core::Interface;
 
 use crate::types::{CaptureError, TextureRegion};
+
+/// Bounded ring cache of `ID3D11ShaderResourceView`s keyed by COM texture pointer identity.
+///
+/// WGC frame pools recycle 2–3 `ID3D11Texture2D` buffers; caching their SRVs avoids allocating
+/// a new COM view object on every rendered frame.
+pub(crate) struct SrvCache {
+    entries: Vec<(usize, ID3D11ShaderResourceView)>,
+    next_evict: usize,
+    capacity: usize,
+}
+
+impl SrvCache {
+    pub(crate) fn new(capacity: usize) -> Self {
+        let capacity = capacity.max(1);
+        Self {
+            entries: Vec::with_capacity(capacity),
+            next_evict: 0,
+            capacity,
+        }
+    }
+
+    /// Returns a cached SRV for `texture`, creating and inserting one on miss.
+    pub(crate) fn get_or_create(
+        &mut self,
+        device: &ID3D11Device,
+        texture: &ID3D11Texture2D,
+    ) -> Result<ID3D11ShaderResourceView, CaptureError> {
+        let key = texture.as_raw() as usize;
+        if let Some((_, srv)) = self.entries.iter().find(|(k, _)| *k == key) {
+            return Ok(srv.clone());
+        }
+
+        let mut srv = None;
+        // SAFETY: `texture` is a valid live D3D11 texture with shader-resource bind support.
+        unsafe { device.CreateShaderResourceView(texture, None, Some(&mut srv)) }
+            .map_err(|e| CaptureError::win("CreateShaderResourceView(cache)", e))?;
+        let srv = srv.ok_or(CaptureError::Unsupported("CreateShaderResourceView null"))?;
+
+        if self.entries.len() < self.capacity {
+            self.entries.push((key, srv.clone()));
+        } else {
+            self.entries[self.next_evict] = (key, srv.clone());
+            self.next_evict = (self.next_evict + 1) % self.capacity;
+        }
+        Ok(srv)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
 
 /// D3D11 device bundle used for Windows Graphics Capture, blur, shading, and readback.
 pub(crate) struct D3dContext {
@@ -320,5 +373,51 @@ mod tests {
         assert!(find_adapter_for_monitor(HMONITOR::default()).is_none());
         let ctx = D3dContext::new_for_monitor(None).expect("hardware or WARP D3D11 device");
         assert!(ctx.device.cast::<IDXGIDevice>().is_ok());
+    }
+
+    #[test]
+    fn srv_cache_hits_on_same_texture_and_evicts_at_capacity() {
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT,
+        };
+
+        let ctx = D3dContext::new().expect("D3D11 device");
+        let make_tex = || {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: 4,
+                Height: 4,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut tex = None;
+            // SAFETY: Valid 4x4 BGRA8 shader-resource texture descriptor.
+            unsafe { ctx.device.CreateTexture2D(&desc, None, Some(&mut tex)) }.expect("tex");
+            tex.expect("non-null tex")
+        };
+
+        let t1 = make_tex();
+        let t2 = make_tex();
+        let t3 = make_tex();
+        let mut cache = SrvCache::new(2);
+
+        let s1a = cache.get_or_create(&ctx.device, &t1).expect("srv1");
+        let s1b = cache.get_or_create(&ctx.device, &t1).expect("srv1 hit");
+        assert_eq!(s1a.as_raw(), s1b.as_raw());
+        assert_eq!(cache.len(), 1);
+
+        let _ = cache.get_or_create(&ctx.device, &t2).expect("srv2");
+        assert_eq!(cache.len(), 2);
+
+        let _ = cache.get_or_create(&ctx.device, &t3).expect("srv3 evict");
+        assert_eq!(cache.len(), 2);
     }
 }
