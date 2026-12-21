@@ -106,9 +106,15 @@ impl SpringRect {
     pub fn set_target(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32) {
         self.x.set_target(x);
         self.y.set_target(y);
-        self.width.set_target(w.max(0.0));
-        self.height.set_target(h.max(0.0));
-        self.radius.set_target(radius.max(0.0));
+        if w.is_finite() {
+            self.width.set_target(w.max(0.0));
+        }
+        if h.is_finite() {
+            self.height.set_target(h.max(0.0));
+        }
+        if radius.is_finite() {
+            self.radius.set_target(radius.max(0.0));
+        }
     }
 
     /// Advances all 5 spring channels by `dt_secs`. Returns `true` if any channel is still moving.
@@ -175,5 +181,14 @@ mod tests {
         assert!(r.is_settled());
         assert_eq!(r.x.value, 120.0);
         assert_eq!(r.width.value, 80.0);
+    }
+
+    #[test]
+    fn spring_rect_clamps_finite_negative_dimensions_to_zero() {
+        let mut r = SpringRect::new(10.0, 20.0, 50.0, 40.0, 8.0, 24.0);
+        r.set_target(10.0, 20.0, -5.0, -10.0, -2.0);
+        assert_eq!(r.width.target, 0.0);
+        assert_eq!(r.height.target, 0.0);
+        assert_eq!(r.radius.target, 0.0);
     }
 }
