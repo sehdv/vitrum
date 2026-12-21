@@ -7,6 +7,7 @@
 mod blur;
 mod d3d;
 mod dcomp;
+mod lens;
 mod look;
 mod presenter;
 mod shader;
@@ -17,6 +18,7 @@ mod wgc;
 
 pub use blur::{MAX_BLUR_LEVELS, compute_mip_dimensions};
 pub use dcomp::{MAX_SURFACE_DIM, clamp_surface_size};
+pub use lens::{GpuLens, LensBank, LensSpec, MAX_LENSES};
 pub use look::{GlassPreset, LookParams, ResolvedLook, ToneMode};
 pub use presenter::{BlurBackdrop, window_uv_rect};
 pub use shape::{CornerStyle, DropShadow, GlassShape, ResolvedShape, sdf_rounded_box};
