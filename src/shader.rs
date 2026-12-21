@@ -14,23 +14,9 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows_core::PCSTR;
 
+pub(crate) use crate::hlsl_sources::FULLSCREEN_VS_HLSL;
+use crate::hlsl_sources::{BLIT_PS_HLSL, KAWASE_HLSL, VITRUM_GLASS_PS_HLSL};
 use crate::types::CaptureError;
-
-/// Shared fullscreen-triangle vertex shader (`SV_VertexID` 0..3, no vertex buffer required).
-pub(crate) const FULLSCREEN_VS_HLSL: &str = r#"
-struct VsOut {
-    float4 pos : SV_Position;
-    float2 uv  : TEXCOORD0;
-};
-
-VsOut vs_main(uint id : SV_VertexID) {
-    VsOut o;
-    float2 uv = float2((id << 1) & 2, id & 2);
-    o.uv = uv;
-    o.pos = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
-    return o;
-}
-"#;
 
 #[derive(Hash, PartialEq, Eq)]
 struct ShaderCacheKey {
@@ -54,7 +40,35 @@ fn dxbc_cache() -> &'static RwLock<HashMap<ShaderCacheKey, Arc<[u8]>>> {
     CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-/// Compiles an HLSL shader entry point into DXBC bytecode, caching results per process.
+#[cfg(vitrum_precompiled_shaders)]
+fn lookup_precompiled(source: &str, entry: &str, target: &str) -> Option<&'static [u8]> {
+    match (entry, target) {
+        ("vs_main", "vs_5_0") if source == FULLSCREEN_VS_HLSL => {
+            Some(include_bytes!(concat!(env!("OUT_DIR"), "/vs_main.dxbc")))
+        }
+        ("ps_down", "ps_5_0") if source == KAWASE_HLSL => {
+            Some(include_bytes!(concat!(env!("OUT_DIR"), "/ps_down.dxbc")))
+        }
+        ("ps_up", "ps_5_0") if source == KAWASE_HLSL => {
+            Some(include_bytes!(concat!(env!("OUT_DIR"), "/ps_up.dxbc")))
+        }
+        ("ps_blit", "ps_5_0") if source == BLIT_PS_HLSL => {
+            Some(include_bytes!(concat!(env!("OUT_DIR"), "/ps_blit.dxbc")))
+        }
+        ("ps_glass", "ps_5_0") if source == VITRUM_GLASS_PS_HLSL => {
+            Some(include_bytes!(concat!(env!("OUT_DIR"), "/ps_glass.dxbc")))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(not(vitrum_precompiled_shaders))]
+fn lookup_precompiled(_source: &str, _entry: &str, _target: &str) -> Option<&'static [u8]> {
+    None
+}
+
+/// Compiles an HLSL shader entry point into DXBC bytecode, preferring build-time precompiled
+/// bytecode and caching any dynamically compiled shaders per process.
 pub(crate) fn compile_hlsl(
     source: &str,
     entry: &str,
@@ -70,6 +84,14 @@ pub(crate) fn compile_hlsl(
         && let Some(hit) = guard.get(&key)
     {
         return Ok(Arc::clone(hit));
+    }
+    if let Some(precompiled) = lookup_precompiled(source, entry, target) {
+        let bytes: Arc<[u8]> = Arc::from(precompiled);
+        if let Ok(mut guard) = dxbc_cache().write() {
+            let stored = guard.entry(key).or_insert_with(|| Arc::clone(&bytes));
+            return Ok(Arc::clone(stored));
+        }
+        return Ok(bytes);
     }
 
     let entry_c =
@@ -248,6 +270,13 @@ mod tests {
         let a = compile_hlsl(FULLSCREEN_VS_HLSL, "vs_main", "vs_5_0").expect("first compile");
         let b = compile_hlsl(FULLSCREEN_VS_HLSL, "vs_main", "vs_5_0").expect("cached compile");
         assert!(Arc::ptr_eq(&a, &b));
+    }
+
+    #[test]
+    fn precompiled_shaders_match_builtin_entrypoints() {
+        assert!(lookup_precompiled(VITRUM_GLASS_PS_HLSL, "ps_glass", "ps_5_0").is_some());
+        let glass = compile_hlsl(VITRUM_GLASS_PS_HLSL, "ps_glass", "ps_5_0").expect("glass DXBC");
+        assert!(glass.len() > 64);
     }
 
     #[test]

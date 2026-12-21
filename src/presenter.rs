@@ -15,6 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 use crate::blur::BlurPyramid;
 use crate::d3d::SrvCache;
 use crate::dcomp::DirectCompPresenter;
+use crate::hlsl_sources::BLIT_PS_HLSL;
 use crate::shader::{
     FULLSCREEN_VS_HLSL, create_linear_clamp_sampler, create_pixel_shader, create_vertex_shader,
 };
@@ -22,21 +23,6 @@ use crate::types::{
     CaptureConfig, CaptureError, CaptureMode, Hwnd, ScreenRect, crop_screen_rect_to_texture,
 };
 use crate::wgc::MonitorCapture;
-
-const BLIT_PS_HLSL: &str = r#"
-Texture2D    blurred_tex : register(t0);
-SamplerState lin_smp     : register(s0);
-
-struct PsIn {
-    float4 pos : SV_Position;
-    float2 uv  : TEXCOORD0;
-};
-
-float4 ps_blit(PsIn i) : SV_Target {
-    float3 rgb = blurred_tex.Sample(lin_smp, i.uv).rgb;
-    return float4(rgb, 1.0);
-}
-"#;
 
 /// Computes normalized `[u0, v0, du, dv]` UV coordinates for `window_rect` inside `monitor_rect`
 /// and texture dimensions `tex_size`. Returns `None` if there is no overlap.

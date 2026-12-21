@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use vitrum::{
     CaptureConfig, CornerStyle, DropShadow, GlassOptions, GlassPreset, GlassRenderer, GlassShape,
-    Hwnd, LensSpec, LookParams,
+    Hwnd, LensSpec, LookParams, QualityTier,
 };
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -206,6 +206,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             offset_y_px: 8.0,
         },
         cursor_sheen: 0.45,
+        quality: QualityTier::Balanced,
     };
 
     let mut renderer = GlassRenderer::attach(hwnd, CaptureConfig::default(), options)?;

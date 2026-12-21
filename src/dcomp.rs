@@ -2,10 +2,12 @@
 //!
 //! Creates a premultiplied-alpha flip-model swap chain bound to the lower DirectComposition
 //! target of an `HWND`, leaving the upper target (`topmost = true`) free for the host UI.
+//! Supports waitable low-latency frame synchronization (`SetMaximumFrameLatency(1)`) and
+//! `IDXGISwapChain1::Present1` dirty-rectangle presentation hints.
 
 use std::ffi::c_void;
 
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11RenderTargetView, ID3D11Texture2D};
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
@@ -14,13 +16,15 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT, DXGI_SCALING_STRETCH,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISwapChain1,
+    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT, DXGI_PRESENT_PARAMETERS,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+    DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISwapChain1, IDXGISwapChain2,
 };
+use windows::Win32::System::Threading::WaitForSingleObjectEx;
 use windows_core::Interface;
 
-use crate::types::{CaptureError, Hwnd};
+use crate::types::{CaptureError, Hwnd, ScreenRect};
 
 /// Maximum dimension accepted by D3D11 textures and swap chains.
 pub const MAX_SURFACE_DIM: u32 = 16_384;
@@ -45,12 +49,40 @@ pub const fn clamp_surface_size(width: u32, height: u32) -> (u32, u32) {
     (w, h)
 }
 
+/// Sanitizes a swapchain-local dirty rectangle into a non-empty `RECT` within `width x height`.
+#[must_use]
+pub fn sanitize_dirty_rect(dirty: ScreenRect, width: u32, height: u32) -> Option<RECT> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let max_w = width.min(i32::MAX as u32) as i32;
+    let max_h = height.min(i32::MAX as u32) as i32;
+    let left = dirty.left.clamp(0, max_w);
+    let top = dirty.top.clamp(0, max_h);
+    let right = dirty.right.clamp(0, max_w);
+    let bottom = dirty.bottom.clamp(0, max_h);
+    if right <= left || bottom <= top {
+        return None;
+    }
+    if left == 0 && top == 0 && right == max_w && bottom == max_h {
+        return None;
+    }
+    Some(RECT {
+        left,
+        top,
+        right,
+        bottom,
+    })
+}
+
 /// Presents GPU-rendered glass onto the lower DirectComposition target of a window.
 pub(crate) struct DirectCompPresenter {
     dcomp_device: IDCompositionDevice,
     target: IDCompositionTarget,
     visual: IDCompositionVisual,
     swap_chain: IDXGISwapChain1,
+    swap_chain_flags: u32,
+    waitable_handle: Option<HANDLE>,
     rtv: Option<ID3D11RenderTargetView>,
     width: u32,
     height: u32,
@@ -79,7 +111,7 @@ impl DirectCompPresenter {
         let factory: IDXGIFactory2 = unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)) }
             .map_err(|e| CaptureError::win("CreateDXGIFactory2", e))?;
 
-        let sc_desc = DXGI_SWAP_CHAIN_DESC1 {
+        let make_desc = |flags: u32| DXGI_SWAP_CHAIN_DESC1 {
             Width: width,
             Height: height,
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -93,12 +125,43 @@ impl DirectCompPresenter {
             Scaling: DXGI_SCALING_STRETCH,
             SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
             AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
-            Flags: 0,
+            Flags: flags,
         };
 
-        // SAFETY: `device` is a live D3D11 device and `sc_desc` describes a valid composition swap chain.
-        let swap_chain = unsafe { factory.CreateSwapChainForComposition(device, &sc_desc, None) }
-            .map_err(|e| CaptureError::win("CreateSwapChainForComposition", e))?;
+        let wait_flag = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32;
+        // Prefer low-latency waitable swap chain; fall back cleanly if adapter/WARP declines it.
+        // SAFETY: `device` is a live D3D11 device and `make_desc` describes a valid composition swap chain.
+        let (swap_chain, swap_chain_flags) = match unsafe {
+            factory.CreateSwapChainForComposition(device, &make_desc(wait_flag), None)
+        } {
+            Ok(sc) => (sc, wait_flag),
+            Err(_) => {
+                // SAFETY: Retry without waitable flag for drivers without waitable composition support.
+                let sc =
+                    unsafe { factory.CreateSwapChainForComposition(device, &make_desc(0), None) }
+                        .map_err(|e| CaptureError::win("CreateSwapChainForComposition", e))?;
+                (sc, 0)
+            }
+        };
+
+        let waitable_handle = if swap_chain_flags != 0 {
+            if let Ok(sc2) = swap_chain.cast::<IDXGISwapChain2>() {
+                // SAFETY: Cap frame queue latency to 1 frame and take ownership of waitable event handle.
+                unsafe {
+                    let _ = sc2.SetMaximumFrameLatency(1);
+                    let handle = sc2.GetFrameLatencyWaitableObject();
+                    if handle.is_invalid() {
+                        None
+                    } else {
+                        Some(handle)
+                    }
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
         let raw_hwnd = HWND(hwnd.0 as *mut c_void);
         // SAFETY: `topmost = false` binds the lower DirectComposition target so the host UI
@@ -128,6 +191,8 @@ impl DirectCompPresenter {
             target,
             visual,
             swap_chain,
+            swap_chain_flags,
+            waitable_handle,
             rtv: Some(rtv),
             width,
             height,
@@ -157,7 +222,7 @@ impl DirectCompPresenter {
                     width,
                     height,
                     DXGI_FORMAT_B8G8R8A8_UNORM,
-                    DXGI_SWAP_CHAIN_FLAG(0),
+                    DXGI_SWAP_CHAIN_FLAG(self.swap_chain_flags as i32),
                 )
                 .map_err(|e| CaptureError::win("IDXGISwapChain1::ResizeBuffers", e))?;
         }
@@ -166,6 +231,18 @@ impl DirectCompPresenter {
         self.width = width;
         self.height = height;
         Ok(())
+    }
+
+    /// Non-blocking or bounded wait on the swap chain's frame latency object (`timeout_ms = 0` polls).
+    #[allow(dead_code)]
+    pub(crate) fn wait_ready(&self, timeout_ms: u32) -> bool {
+        match self.waitable_handle {
+            Some(handle) => {
+                // SAFETY: `handle` is owned by `self` and remains valid until `Drop`.
+                unsafe { WaitForSingleObjectEx(handle, timeout_ms, false) == WAIT_OBJECT_0 }
+            }
+            None => true,
+        }
     }
 
     /// Returns the render target view for the current backbuffer.
@@ -180,9 +257,29 @@ impl DirectCompPresenter {
         (self.width, self.height)
     }
 
-    /// Presents the rendered backbuffer to DirectComposition.
+    /// Presents the full backbuffer to DirectComposition.
     pub(crate) fn present(&self) -> Result<(), CaptureError> {
-        // SAFETY: Standard DXGI swap chain present on a composition swap chain.
+        self.present_dirty(None)
+    }
+
+    /// Presents the backbuffer with an optional swapchain-local dirty rectangle hint via `Present1`.
+    pub(crate) fn present_dirty(&self, dirty: Option<ScreenRect>) -> Result<(), CaptureError> {
+        if let Some(mut rect) = dirty.and_then(|d| sanitize_dirty_rect(d, self.width, self.height))
+        {
+            let params = DXGI_PRESENT_PARAMETERS {
+                DirtyRectsCount: 1,
+                pDirtyRects: &raw mut rect,
+                pScrollRect: std::ptr::null_mut(),
+                pScrollOffset: std::ptr::null_mut(),
+            };
+            // SAFETY: `rect` is a valid stack `RECT` live for the `Present1` call.
+            let hr = unsafe { self.swap_chain.Present1(0, DXGI_PRESENT(0), &params) };
+            return hr
+                .ok()
+                .map_err(|e| CaptureError::win("IDXGISwapChain1::Present1", e));
+        }
+
+        // SAFETY: Standard DXGI swap chain full present on a composition swap chain.
         let hr = unsafe { self.swap_chain.Present(0, DXGI_PRESENT(0)) };
         hr.ok()
             .map_err(|e| CaptureError::win("IDXGISwapChain1::Present", e))
@@ -192,6 +289,12 @@ impl DirectCompPresenter {
 impl Drop for DirectCompPresenter {
     fn drop(&mut self) {
         self.rtv = None;
+        if let Some(handle) = self.waitable_handle.take() {
+            // SAFETY: Owned waitable handle returned by `GetFrameLatencyWaitableObject`.
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+        }
         // SAFETY: Detaching visual content and root ensures DirectComposition releases
         // the lower target cleanly when the backdrop is dropped.
         unsafe {
@@ -227,6 +330,52 @@ mod tests {
         assert_eq!(
             clamp_surface_size(20_000, 99_999),
             (MAX_SURFACE_DIM, MAX_SURFACE_DIM)
+        );
+    }
+
+    #[test]
+    fn sanitize_dirty_rect_clamps_partial_and_rejects_empty_or_full() {
+        // Partial sub-rect is clamped inside 800x600.
+        let r = sanitize_dirty_rect(
+            ScreenRect {
+                left: -20,
+                top: 10,
+                right: 200,
+                bottom: 900,
+            },
+            800,
+            600,
+        )
+        .expect("partial dirty rect");
+        assert_eq!((r.left, r.top, r.right, r.bottom), (0, 10, 200, 600));
+
+        // Inverted or zero-area rect returns None.
+        assert!(
+            sanitize_dirty_rect(
+                ScreenRect {
+                    left: 50,
+                    top: 10,
+                    right: 50,
+                    bottom: 80
+                },
+                800,
+                600
+            )
+            .is_none()
+        );
+        // Full-frame dirty rect omits Present1 dirty array.
+        assert!(
+            sanitize_dirty_rect(
+                ScreenRect {
+                    left: 0,
+                    top: 0,
+                    right: 800,
+                    bottom: 600
+                },
+                800,
+                600
+            )
+            .is_none()
         );
     }
 }

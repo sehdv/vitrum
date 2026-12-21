@@ -12,7 +12,8 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIDevice, IDXGIFactory4,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIDevice, IDXGIDevice3,
+    IDXGIFactory4,
 };
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
@@ -285,6 +286,15 @@ fn create_d3d11_device(
         .map_err(|e| CaptureError::win("D3D11CreateDevice(WARP fallback)", e))
 }
 
+/// Hints the DXGI runtime to release temporary driver-managed VRAM caches when idle.
+pub(crate) fn trim_vram(device: &ID3D11Device) {
+    if let Ok(dxgi3) = device.cast::<IDXGIDevice3>() {
+        // SAFETY: `dxgi3` is a live `IDXGIDevice3` on this D3D11 device; `Trim` is thread-safe
+        // for driver-managed allocations when idle.
+        unsafe { dxgi3.Trim() };
+    }
+}
+
 /// Copies `height` rows of `width * 4` bytes from a pitched staging buffer into a tightly packed vec.
 fn copy_mapped_rows(
     base: *const u8,
@@ -419,5 +429,11 @@ mod tests {
 
         let _ = cache.get_or_create(&ctx.device, &t3).expect("srv3 evict");
         assert_eq!(cache.len(), 2);
+    }
+
+    #[test]
+    fn trim_vram_succeeds_on_live_d3d_device() {
+        let ctx = D3dContext::new().expect("D3D11 device");
+        trim_vram(&ctx.device);
     }
 }
