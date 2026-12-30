@@ -15,7 +15,7 @@
 - [x] 2.10 sheet_tabs (units/12)
 - [ ] 2.11 tab_strip (units/13)
 - [ ] 2.12 rating (units/14)
-- [ ] 2.13 pagination (units/15)
+- [x] 2.13 pagination (units/15)
 - [x] 2.14 accordion (units/16)
 - [ ] 2.15 dial (units/17)
 - [ ] 2.16 chip (units/18)
