@@ -8,7 +8,7 @@
 - [x] 2.3 slider (units/05)
 - [ ] 2.4 range_slider (units/06)
 - [ ] 2.5 stepper (units/07)
-- [ ] 2.6 checkbox (units/08)
+- [x] 2.6 checkbox (units/08)
 - [x] 2.7 radio_group (units/09)
 - [ ] 2.8 select (units/10)
 - [ ] 2.9 tabs (units/11)
@@ -42,6 +42,7 @@
 - [ ] 2.37 search_pill (units/39)
 - [ ] 2.38 status_bar (units/40)
 - [ ] 2.39 volume_hud (units/41)
+- [ ] 2.40 Closing a tab keeps the selection (units/42)
 
 ## 3. Documentation
 - [ ] 3.1 README
