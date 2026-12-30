@@ -1,0 +1,5 @@
+time	what	why	evidence	result
+2026-12-30	Rim samples outward	shows surroundings as documented for the reference material	design.md decision 1	planned
+2026-12-30	Shift capped at 24 px	dirty culling halo is 32 px	src/dirty.rs:7	planned
+2026-12-30	No rain-drop effect from the known public shader	its licence is non-commercial	licence header of that shader	left out
+2026-12-30	Pull requests are stacked, none merged	merging is reserved for the owner	-	active
