@@ -49,6 +49,7 @@ mod dirty;
 mod dpi;
 mod easing;
 mod engine;
+mod focus;
 mod frame_bounds;
 mod glass_shader;
 mod gpu_timer;
@@ -100,6 +101,7 @@ pub use dirty::{DEFAULT_BLUR_HALO_PX, dirty_regions_intersect_window, union_wind
 pub use dpi::{BASE_DPI, dpi_to_scale, scale_lens, scale_rect, window_scale_factor};
 pub use easing::{Easing, Tween};
 pub use engine::GlassEngine;
+pub use focus::{FocusId, FocusManager};
 pub use frame_bounds::{visible_frame_inset, visible_window_bounds};
 pub use glass_shader::GlassConstants;
 pub use hdr::{

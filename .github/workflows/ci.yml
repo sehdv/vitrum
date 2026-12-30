@@ -80,6 +80,7 @@ jobs:
               cargo test --lib dpi:: &&
               cargo test --lib surface:: &&
               cargo test --lib press:: &&
+              cargo test --lib focus:: &&
               cargo test --lib liquid::
           - suite: shaders-and-gpu
             cmd: >-
