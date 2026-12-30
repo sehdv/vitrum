@@ -3,3 +3,4 @@ time	what	why	evidence	result
 2026-12-30	Shift capped at 24 px	dirty culling halo is 32 px	src/dirty.rs:7	planned
 2026-12-30	No rain-drop effect from the known public shader	its licence is non-commercial	licence header of that shader	left out
 2026-12-30	Pull requests are stacked, none merged	merging is reserved for the owner	-	active
+2026-12-30	Rim clarity scales the blur blend, not frost	the blend saturates at frost 0.35, so the Frosted preset stayed blurred at the rim	builder test spec, unit 02	spec changed

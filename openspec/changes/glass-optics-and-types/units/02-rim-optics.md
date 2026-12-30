@@ -20,7 +20,7 @@ Stop rule: if the spec is wrong or unclear, stop and report; do not guess.
    slope = x^3 / (1 - x^4)^0.75; sin1 = slope / sqrt(1 + slope^2); cos1 = 1 / sqrt(1 + slope^2); sin2 = sin1 / n; cos2 = sqrt(1 - sin2^2);
    raw = (sin1*cos2 - cos1*sin2) / (cos1*cos2 + sin1*sin2); bend = raw / sqrt(n^2 - 1) * smoothstep(0, 0.25, edge_t);
    shift_px = min(bend * refraction * bevel * 1.4, 24). Direction: +normal (outward).
-3. Rim frost, replacing rim_frost: frost * (1 - 0.9 * edge_t^2 * saturate(refraction * 1.4)).
+3. Rim clarity, replacing rim_frost: clarity = 0.9 * edge_t^2 * saturate(refraction * 2.2), applied to the blend weight in sample_backdrop: blend = smoothstep(0, 0.35, frost) * (1 - clarity). Frost itself is not changed, because the blend is already saturated at frost 0.35 and lowering frost would leave the Frosted preset fully blurred at the rim.
 4. Dispersion: keep the current per-channel form, but blue moves furthest and red least: factors 1 - disp, 1, 1 + disp for r, g, b, and the largest channel shift also stays within 24 px.
 5. Refraction 0 gives no shift and unchanged frost at the rim. Alpha, shadow, highlights, sheen and grain do not change.
 
@@ -28,6 +28,7 @@ Stop rule: if the spec is wrong or unclear, stop and report; do not guess.
 - Sub-rect surface, clear look, refraction 1: a colour that exists only outside the shape appears inside the rim and not at the centre.
 - Window as a sub-rect of a larger capture (capture_uv_rect not 0,0,1,1): rim pixels show the colour that lies outside the window.
 - Frosted look over 2 px stripes: contrast in the rim band is higher than at the centre; with refraction 0 it is not.
+- The stock Frosted preset (frost .72, refraction .38) has more rim contrast than centre contrast.
 - Capture edge: a window flush with the capture border renders finite, opaque pixels.
 - The compiled shader still builds as ps_5_0.
 
