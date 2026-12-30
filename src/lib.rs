@@ -74,6 +74,7 @@ mod press;
 mod quality;
 mod recovery;
 mod renderer;
+mod scroll;
 mod shader;
 mod shape;
 mod snapshot;
@@ -128,6 +129,7 @@ pub use recovery::{
     RecoveryBackoff, SLEEP_RESUME_GAP, detect_sleep_resume, is_device_lost, is_recoverable_error,
 };
 pub use renderer::{GlassOptions, GlassRenderer};
+pub use scroll::Scroller;
 pub use shape::{CornerStyle, DropShadow, GlassShape, ResolvedShape, sdf_rounded_box};
 pub use snapshot::{encode_bgra_as_bmp, save_bgra_as_bmp};
 pub use spring::{Spring1D, SpringRect};

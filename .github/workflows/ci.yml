@@ -71,6 +71,7 @@ jobs:
               cargo test --lib shape:: &&
               cargo test --lib spring:: &&
               cargo test --lib momentum:: &&
+              cargo test --lib scroll:: &&
               cargo test --lib easing:: &&
               cargo test --lib keyframes:: &&
               cargo test --lib color:: &&
