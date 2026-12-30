@@ -70,6 +70,7 @@ jobs:
               cargo test --lib types:: &&
               cargo test --lib shape:: &&
               cargo test --lib spring:: &&
+              cargo test --lib momentum:: &&
               cargo test --lib easing:: &&
               cargo test --lib color:: &&
               cargo test --lib layout:: &&

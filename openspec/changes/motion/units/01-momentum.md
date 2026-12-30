@@ -28,7 +28,7 @@ pub fn rubber_band(overshoot: f32, viewport: f32) -> f32;  // odd in overshoot
 ```
 ## Behaviour
 - Velocity: (last - first) / time over the samples of the last 80 ms; 0 with fewer than two samples or when the pointer rested that long. Storage is a fixed-size array, no allocation; at more samples than fit, the oldest go first.
-- Momentum by the closed forms in design.md. It stops, exactly on rest_position, when the speed falls below 5 px per s. Splitting a time span into any steps gives the same position within 0.5 px.
+- Momentum by the closed forms in design.md. It stops when the speed falls to 5 px per s; rest_position is the closed-form position at that moment, so there is no jump. A launch below 5 px per s rests where it started. Splitting a time span into any steps gives the same position within 0.5 px.
 - rubber_band(x, d) as in design.md; viewport <= 0 or non-finite gives 0.
 - Non-finite positions or times are ignored; negative or zero dt does not move anything. Output is always finite. Velocity is bounded to +-20000 px per s.
 

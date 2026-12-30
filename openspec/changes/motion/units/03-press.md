@@ -21,7 +21,7 @@ impl PressDeform {
 ```
 ## Behaviour
 - At rest apply returns the spec unchanged, bit for bit.
-- Fully pressed, with s = 0.17 * min(width, height) bounded to 12 px: the lens moves by 0.5 * at * s, and grows by 0.5 * |at.x| * s in width and 0.5 * |at.y| * s in height around the moved centre. So the touched side goes out and the opposite side stays put. The corner radius grows by a quarter of the smaller growth, at most half the smaller side.
+- Fully pressed, with s = 0.17 * min(width, height) bounded to 12 px: the lens moves by 0.5 * at * s, and grows by |at.x| * s in width and |at.y| * s in height around the moved centre. So the touched side goes out by s and the opposite side stays put. The corner radius grows by a quarter of the smaller growth, at most half the smaller side; the limit never lowers a radius that was already larger.
 - Pressing moves by a spring (omega 28), releasing by a softer one (omega 18). Moving the touch point while pressed glides. After release it settles exactly at rest.
 - at is clamped to -1..1; non-finite counts as 0. Every output is finite for a finite spec; size never shrinks.
 
