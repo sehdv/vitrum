@@ -25,6 +25,8 @@ Consumes units 02 and 03. cbuffer field `float4 surface` = pattern id, scale_px,
 Use: extra sample shift in px = s * depth * min(scale * 0.5, 24), added to the rim shift, total length capped at 24. Relief highlight: add 0.35 * rim_light * depth * pow(saturate(dot(normalize(float3(-s * depth, 1)), normalize(float3(-0.48, -0.78, 0.40)))), 8), minus the value a flat surface has, so depth 0 adds nothing. The hash is written for this project from plain arithmetic; copy no third-party shader code.
 Pattern 0 or depth 0 skips all of it behind a [branch] and gives the same pixels as before. Lenses stay smooth.
 
+Also correct one comment in shade_refract: the tangent's limit is sqrt(IOR^2 - 1), not 1 / sqrt(IOR^2 - 1). The code there is right.
+
 ## Tests required (rendered on the GPU)
 All 11 patterns over a detailed backdrop: pairwise different images; depth 0 equals Smooth byte for byte; output opaque inside the shape; same input gives the same image; angle 90 turns Fluted from vertical to horizontal; scale changes the period; a lens above relief shows no relief; the extreme scales 4 and 400 render.
 

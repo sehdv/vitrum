@@ -174,6 +174,10 @@ impl GlassPipeline {
 }
 
 #[cfg(test)]
+#[path = "tests/selfcheck_rim_optics.rs"]
+mod selfcheck_rim_optics;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::blur::BlurPyramid;

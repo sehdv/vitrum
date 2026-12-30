@@ -145,7 +145,8 @@ float3 sample_sharp_cubic(float2 cap_uv) {
     uint w, h;
     sharp_tex.GetDimensions(w, h);
     float2 tex_size = max(float2((float)w, (float)h), float2(1.0, 1.0));
-    float2 q = cap_uv * tex_size;
+    // Half a texel inside the capture, which may reach well beyond this window.
+    float2 q = clamp(cap_uv * tex_size, 0.5, tex_size - 0.5);
     float2 c1 = floor(q - 0.5) + 0.5;
     float2 f = q - c1;
     float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
@@ -169,15 +170,17 @@ float3 sample_sharp_cubic(float2 cap_uv) {
     return saturate(r);
 }
 
-float3 sample_backdrop(float2 local_uv, float frost) {
-    float2 clamped_local = clamp(local_uv, float2(0.001, 0.001), float2(0.999, 0.999));
-    float2 cap_uv = win_size_and_uv_min.zw + clamped_local * capture_uv_size.xy;
+// `clarity` (0..1) takes the blur away again, for the sharp rim.
+float3 sample_backdrop(float2 local_uv, float frost, float clarity) {
+    // The sharp capture extends past the window; the blur texture does not.
+    float2 cap_uv = win_size_and_uv_min.zw + local_uv * capture_uv_size.xy;
     float3 sharp = sample_sharp_cubic(cap_uv);
     if (frost <= 0.01) {
         return sharp;
     }
+    float2 clamped_local = clamp(local_uv, float2(0.001, 0.001), float2(0.999, 0.999));
     float3 blurred = blur_tex.SampleLevel(lin_smp, clamped_local, 0).rgb;
-    float blend = smoothstep(0.0, 0.35, frost);
+    float blend = smoothstep(0.0, 0.35, frost) * (1.0 - clarity);
     return lerp(sharp, blurred, blend);
 }
 
@@ -210,21 +213,30 @@ float3 shade_refract(
     float dispersion
 ) {
     float edge_t = saturate(1.0 + dist / max(bevel, 1.0));
-    // Physical squircle meniscus profile (IOR = 1.5) concentrates optical bending along the rim.
-    float one_m_t = 1.0 - edge_t;
-    float height_slope = 4.0 * one_m_t * one_m_t * one_m_t;
-    float bend = edge_t * edge_t * (0.65 + 0.35 * (1.0 - height_slope * 0.25));
-    float rim_frost = saturate(frost + edge_t * edge_t * 0.20);
-    float2 base_shift = -normal * (bend * refraction * bevel * 0.22) * inv_win;
+    // Snell deviation (IOR = 1.5) over a squircle meniscus, bending outward along the rim.
+    float x = min(edge_t, 0.999);
+    float slope = x * x * x / pow(1.0 - x * x * x * x, 0.75);
+    float cos1 = 1.0 / sqrt(1.0 + slope * slope);
+    float sin1 = slope * cos1;
+    float sin2 = sin1 / 1.5;
+    float cos2 = sqrt(1.0 - sin2 * sin2);
+    // tan(incident - refracted), over its limit 1 / sqrt(IOR^2 - 1).
+    float bend = (sin1 * cos2 - cos1 * sin2) / (cos1 * cos2 + sin1 * sin2) / sqrt(1.25)
+        * smoothstep(0.0, 0.25, edge_t);
+    // Capped below the dirty-region halo, so what the rim shows always triggers a redraw.
+    float shift_px = min(bend * refraction * bevel * 1.4, 24.0);
+    float2 shift = normal * shift_px * inv_win;
+    float clarity = 0.9 * edge_t * edge_t * saturate(refraction * 2.2);
 
     if (dispersion <= 0.01 || edge_t <= 0.01) {
-        return sample_backdrop(local_uv + base_shift, rim_frost);
+        return sample_backdrop(local_uv + shift, frost, clarity);
     }
 
     float disp = dispersion * 0.10 * edge_t * edge_t;
-    float r = sample_backdrop(local_uv + base_shift * (1.0 + disp), rim_frost).r;
-    float g = sample_backdrop(local_uv + base_shift, rim_frost).g;
-    float b = sample_backdrop(local_uv + base_shift * (1.0 - disp), rim_frost).b;
+    float2 blue_shift = normal * min(shift_px * (1.0 + disp), 24.0) * inv_win;
+    float r = sample_backdrop(local_uv + shift * (1.0 - disp), frost, clarity).r;
+    float g = sample_backdrop(local_uv + shift, frost, clarity).g;
+    float b = sample_backdrop(local_uv + blue_shift, frost, clarity).b;
     return float3(r, g, b);
 }
 

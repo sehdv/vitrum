@@ -3,7 +3,7 @@
 ## 1. Foundations
 
 - [x] 1.1 Relief type with bounds and names (units/01-surface.md)
-- [ ] 1.2 Rim optics in the shader (units/02-rim-optics.md)
+- [x] 1.2 Rim optics in the shader (units/02-rim-optics.md)
 
 ## 2. Looks
 
