@@ -4,7 +4,7 @@
 
 ## 2. Controls
 - [ ] 2.1 button (units/03)
-- [ ] 2.2 switch (units/04)
+- [x] 2.2 switch (units/04)
 - [x] 2.3 slider (units/05)
 - [x] 2.4 range_slider (units/06)
 - [x] 2.5 stepper (units/07)

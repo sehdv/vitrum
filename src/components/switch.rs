@@ -1,5 +1,6 @@
 //! Liquid glass toggle switch with an expanding, spring-animated refractive thumb lens.
 
+use crate::KeyCode;
 use crate::components::{PointerEvent, UiRect};
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
@@ -105,6 +106,31 @@ impl GlassSwitch {
             }
             PointerEvent::Move { .. } => None,
         }
+    }
+
+    /// Processes a key. Returns `Some(is_checked())` when the selection changed.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<bool> {
+        self.on_key_multi(key).map(|_| self.checked)
+    }
+
+    /// Processes a key. Returns the new selected index when it changed.
+    ///
+    /// Space and Enter move to the next option and wrap; arrows, Home and End stop at the ends.
+    pub fn on_key_multi(&mut self, key: KeyCode) -> Option<usize> {
+        let last = self.option_count - 1;
+        let next = match key {
+            KeyCode::Space | KeyCode::Enter => (self.selected + 1) % self.option_count,
+            KeyCode::Left | KeyCode::Up => self.selected.saturating_sub(1),
+            KeyCode::Right | KeyCode::Down => (self.selected + 1).min(last),
+            KeyCode::Home => 0,
+            KeyCode::End => last,
+            _ => return None,
+        };
+        if next == self.selected {
+            return None;
+        }
+        self.select(next);
+        Some(next)
     }
 
     /// Processes pointer input for multi-option switches (click or drag across spaces).
