@@ -11,7 +11,7 @@ Seen in real-window screenshots of every preset.
 The relief shift is the same for all channels, so Prismatic shows no rainbow and looks like Fluted. The rim scales red by (1 - disp) and blue by (1 + disp).
 
 ## Behaviour
-- The relief shift takes the same per-channel factors as the rim shift. The cap of 24 px holds per channel after both are added.
+- The relief shift is scaled by 1 - 0.25 dispersion for red and 1 + 0.25 dispersion for blue, everywhere in the pane; the rim shift keeps its own factors. The cap of 24 px holds per channel after both are added. The early return for a single sample applies only when the relief is zero or the dispersion is 0.
 - Look dispersion 0: byte-identical to before.
 - Prismatic preset over a white and black edge: at least one pixel whose red and blue differ by 40/255 or more; grey backdrops without edges stay grey within 1/255.
 

@@ -26,4 +26,4 @@
 ## 5. Faults seen in the screenshots
 - [x] 5.1 Smooth creases for hammered and seeded (units/11)
 - [x] 5.2 Anti-aliased relief: dropped, see decisions.tsv (units/12)
-- [ ] 5.3 Dispersion on the relief (units/13)
+- [x] 5.3 Dispersion on the relief (units/13)

@@ -344,14 +344,15 @@ float3 shade_refract(
     float2 shift = cap_shift(normal * shift_px + relief) * inv_win;
     float clarity = 0.9 * edge_t * edge_t * saturate(refraction * 2.2);
 
-    if (dispersion <= 0.01 || edge_t <= 0.01) {
+    if (dispersion <= 0.01 || (edge_t <= 0.01 && all(relief == float2(0.0, 0.0)))) {
         return sample_backdrop(local_uv + shift, frost, clarity);
     }
 
     float disp = dispersion * 0.10 * edge_t * edge_t;
-    // Only the rim disperses; the relief shift is the same for every channel.
-    float2 red_shift = cap_shift(normal * shift_px * (1.0 - disp) + relief) * inv_win;
-    float2 blue_shift = cap_shift(normal * min(shift_px * (1.0 + disp), 24.0) + relief) * inv_win;
+    // The relief splits the colours more than the rim does, and over the whole pane.
+    float relief_disp = dispersion * 0.25;
+    float2 red_shift = cap_shift(normal * shift_px * (1.0 - disp) + relief * (1.0 - relief_disp)) * inv_win;
+    float2 blue_shift = cap_shift(normal * shift_px * (1.0 + disp) + relief * (1.0 + relief_disp)) * inv_win;
     float r = sample_backdrop(local_uv + red_shift, frost, clarity).r;
     float g = sample_backdrop(local_uv + shift, frost, clarity).g;
     float b = sample_backdrop(local_uv + blue_shift, frost, clarity).b;
