@@ -8,6 +8,7 @@ use windows::Win32::Graphics::Direct3D11::{
 
 use crate::hlsl_sources::VITRUM_GLASS_PS_HLSL;
 use crate::lens::{GpuLens, MAX_LENSES};
+use crate::liquid::GpuLiquid;
 use crate::look::ResolvedLook;
 use crate::shader::{
     FULLSCREEN_VS_HLSL, create_constant_buffer, create_linear_clamp_sampler, create_pixel_shader,
@@ -30,11 +31,13 @@ pub struct GlassConstants {
     pub tint_rgb_and_time: [f32; 4],
     /// Relief as `[pattern id, scale in px, depth, angle in radians]`.
     pub surface: [f32; 4],
+    /// Corner shapes, merging, frost gradient and presence.
+    pub liquid: GpuLiquid,
     pub lenses: [GpuLens; MAX_LENSES],
 }
 
-// 9 * 16 bytes + 16 * 48 bytes = 912 bytes (exact multiple of 16 for HLSL cbuffer).
-const _: () = assert!(std::mem::size_of::<GlassConstants>() == 912);
+// 9 * 16 bytes + 48 bytes + 16 * 48 bytes = 960 bytes (exact multiple of 16 for HLSL cbuffer).
+const _: () = assert!(std::mem::size_of::<GlassConstants>() == 960);
 const _: () = assert!(std::mem::size_of::<GlassConstants>().is_multiple_of(16));
 
 const FLAT_SURFACE: [f32; 4] = [0.0, 24.0, 0.0, 0.0];
@@ -114,6 +117,7 @@ impl GlassConstants {
             ],
             tint_rgb_and_time: [look.tint_rgb[0], look.tint_rgb[1], look.tint_rgb[2], time],
             surface: FLAT_SURFACE,
+            liquid: GpuLiquid::default(),
             lenses,
         }
     }
@@ -127,6 +131,13 @@ impl GlassConstants {
         } else {
             FLAT_SURFACE
         };
+        self
+    }
+
+    /// Sets the liquid values, as made by [`LiquidParams::to_gpu`](crate::LiquidParams::to_gpu).
+    #[must_use]
+    pub fn with_liquid(mut self, liquid: GpuLiquid) -> Self {
+        self.liquid = liquid;
         self
     }
 }
@@ -193,6 +204,10 @@ impl GlassPipeline {
 #[cfg(test)]
 #[path = "tests/selfcheck_rim_optics.rs"]
 mod selfcheck_rim_optics;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_corners.rs"]
+mod selfcheck_corners;
 
 #[cfg(test)]
 #[path = "tests/selfcheck_relief.rs"]

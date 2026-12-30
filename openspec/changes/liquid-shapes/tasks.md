@@ -3,7 +3,7 @@
 - [x] 1.2 Merge mask follows packed lenses (units/02)
 
 ## 2. Shader
-- [ ] 2.1 Corner radii and lens squircle, constants (units/03)
+- [x] 2.1 Corner radii and lens squircle, constants (units/03)
 - [ ] 2.2 Lens merging (units/04)
 - [ ] 2.3 Frost gradient and presence (units/05)
 

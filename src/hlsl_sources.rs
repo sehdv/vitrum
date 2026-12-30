@@ -101,6 +101,9 @@ cbuffer GlassConstants : register(b0) {
     float4 look_b;              // x = saturation, y = rim_light, z = grain, w = light_weight
     float4 tint_rgb_and_time;   // xyz = tint_rgb, w = time_secs
     float4 surface;             // x = pattern id, y = scale_px, z = depth, w = angle in radians
+    float4 liquid;              // x = merge_px, y = merge mask, z = lens corner power, w = presence
+    float4 corner_radii;        // tl, tr, br, bl; all -1 = shape_params.x
+    float4 frost_fade;          // xy = start, zw = gradient; all 0 = none
     GpuLens lenses[MAX_LENSES];
 };
 
@@ -135,6 +138,15 @@ float2 sdf_normal(float2 p, float2 half_size, float radius, float power) {
     float2 g = float2(dx, dy);
     float len = max(length(g), 1e-4);
     return g / len;
+}
+
+// The pane's radius in the quadrant of `p`; screen y points down.
+float pane_radius(float2 p) {
+    if (corner_radii.x < 0.0) {
+        return shape_params.x;
+    }
+    float2 side = p.y < 0.0 ? corner_radii.xy : corner_radii.wz;
+    return min(p.x < 0.0 ? side.x : side.y, min(shape_rect.z, shape_rect.w));
 }
 
 // Interleaved gradient noise (Jimenez 2014) for subtle, zero-banding frosted micro-grain.
@@ -360,14 +372,15 @@ float4 ps_glass(PsIn i) : SV_Target {
     float2 px = i.uv * win_size;
 
     float2 p = px - shape_rect.xy;
-    float d = sdf_box(p, shape_rect.zw, shape_params.x, shape_params.y);
+    float radius = pane_radius(p);
+    float d = sdf_box(p, shape_rect.zw, radius, shape_params.y);
     float shape_alpha = smoothstep(0.75, -0.75, d);
 
     // Analytical soft drop shadow outside the main glass shape.
     float shadow_alpha = 0.0;
     if (shadow_params.x > 0.001 && shape_alpha < 0.999) {
         float2 sp = px - (shape_rect.xy + float2(0.0, shadow_params.z));
-        float sd = sdf_box(sp, shape_rect.zw, shape_params.x, shape_params.y);
+        float sd = sdf_box(sp, shape_rect.zw, pane_radius(sp), shape_params.y);
         float blur = max(shadow_params.y, 1.0);
         float t = max(sd, 0.0) / blur;
         shadow_alpha = exp(-t * t * 2.5) * shadow_params.x * (1.0 - shape_alpha);
@@ -381,7 +394,7 @@ float4 ps_glass(PsIn i) : SV_Target {
     float out_alpha = shadow_alpha;
 
     if (shape_alpha > 0.001) {
-        float2 n = sdf_normal(p, shape_rect.zw, shape_params.x, shape_params.y);
+        float2 n = sdf_normal(p, shape_rect.zw, radius, shape_params.y);
         float frost = look_a.x;
         float tint_alpha = look_a.y;
         float refraction = look_a.z;
@@ -449,7 +462,7 @@ float4 ps_glass(PsIn i) : SV_Target {
                 continue;
             }
             float2 lp = px - lens.rect.xy;
-            float ld = sdf_box(lp, lens.rect.zw, lens.params.x, 2.0);
+            float ld = sdf_box(lp, lens.rect.zw, lens.params.x, liquid.z);
             float l_alpha = smoothstep(0.75, -0.75, ld) * op;
 
             // Soft lens contact shadow on base glass.
@@ -457,7 +470,7 @@ float4 ps_glass(PsIn i) : SV_Target {
             col *= (1.0 - l_shad);
 
             if (l_alpha > 0.001) {
-                float2 ln = sdf_normal(lp, lens.rect.zw, lens.params.x, 2.0);
+                float2 ln = sdf_normal(lp, lens.rect.zw, lens.params.x, liquid.z);
                 float2 nd = clamp(lp / max(lens.rect.zw, float2(1.0, 1.0)), float2(-1.0, -1.0), float2(1.0, 1.0));
                 float dome_z = sqrt(saturate(1.0 - dot(nd, nd) * 0.88));
                 float3 n3 = normalize(float3(nd * 0.92, dome_z));
