@@ -13,7 +13,7 @@
 - [x] 2.8 select (units/10)
 - [x] 2.9 tabs (units/11)
 - [x] 2.10 sheet_tabs (units/12)
-- [ ] 2.11 tab_strip (units/13)
+- [x] 2.11 tab_strip (units/13)
 - [x] 2.12 rating (units/14)
 - [x] 2.13 pagination (units/15)
 - [x] 2.14 accordion (units/16)
