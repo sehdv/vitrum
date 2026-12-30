@@ -10,4 +10,4 @@
 - [x] 2.2 Carousel swipe (units/06)
 
 ## 3. Documentation
-- [ ] 3.1 README (units/07)
+- [x] 3.1 README
