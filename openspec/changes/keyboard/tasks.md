@@ -12,7 +12,7 @@
 - [x] 2.7 radio_group (units/09)
 - [ ] 2.8 select (units/10)
 - [ ] 2.9 tabs (units/11)
-- [ ] 2.10 sheet_tabs (units/12)
+- [x] 2.10 sheet_tabs (units/12)
 - [ ] 2.11 tab_strip (units/13)
 - [ ] 2.12 rating (units/14)
 - [ ] 2.13 pagination (units/15)
