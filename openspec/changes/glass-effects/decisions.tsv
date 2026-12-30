@@ -1,0 +1,3 @@
+time	what	why	evidence	result
+2026-12-30	Own shader buffer at b1	GlassConstants is locked at 960 bytes	src/tests/selfcheck_corners.rs:304	no change to locked tests
+2026-12-30	No change to the engine's sleep rule	the worker wakes every 33 ms or sooner	src/engine.rs compute_worker_sleep	30 Hz is enough for slow movement

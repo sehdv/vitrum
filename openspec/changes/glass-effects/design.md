@@ -1,0 +1,12 @@
+# Design
+
+- The effects have their own type, `GlassEffects` in `src/effects.rs`, and their own shader buffer at `b1`. `GlassConstants` stays 960 bytes and `LookParams` keeps its fields.
+- With all strengths 0 the picture is identical, bit for bit, to the one before.
+- Every formula is our own, from the physics: no shader code from elsewhere.
+- **Thin film**: reflectance per colour `R = sin^2(2 pi n d cos_t / lambda)`, with n = 1.33, lambda = 630, 532 and 465 nm, d = film thickness in nm. `d` varies slowly over the pane. The result moves the colour towards a light grey, so it shows on black and on white.
+- **Water light**: a sum of waves as the water surface; the light gathers where the determinant of `I - D * Hessian` is near 0.
+- **Moving grain**: the grain pattern is shifted by a frame number.
+- **One phase**: all movement comes from one phase in `0..2 pi`, advanced on the CPU. Each wave uses a whole multiple of it, so the loop has no seam and no precision is lost after days.
+- Movement redraws at most 30 times a second, grain alone 12 times. The engine worker already wakes at least that often, so its sleep rule stays. A hidden or covered window does not redraw.
+- Effects act on the pane, under the lenses, and follow `presence`.
+- Later, when merged with the accessibility branch: no movement when Windows animations are off, no effects on a solid pane.
