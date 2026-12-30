@@ -100,6 +100,7 @@ cbuffer GlassConstants : register(b0) {
     float4 look_a;              // x = frost, y = tint_alpha, z = refraction, w = dispersion
     float4 look_b;              // x = saturation, y = rim_light, z = grain, w = light_weight
     float4 tint_rgb_and_time;   // xyz = tint_rgb, w = time_secs
+    float4 surface;             // x = pattern id, y = scale_px, z = depth, w = angle in radians
     GpuLens lenses[MAX_LENSES];
 };
 
@@ -202,6 +203,116 @@ float3 beer_lambert_absorb(float3 col, float3 tint_rgb, float tint_alpha, float 
     return col * exp(-absorption * optical_depth);
 }
 
+// Four values in 0..1 for an integer cell, from plain integer arithmetic.
+float4 relief_hash(float2 cell) {
+    uint2 c = (uint2)(int2)cell;
+    uint4 v = (c.x * 73856093u) ^ (c.y * 19349663u);
+    v += uint4(11u, 5039u, 700001u, 90000049u);
+    v = (v ^ (v >> 16)) * 2654435769u;
+    v = (v ^ (v >> 13)) * 1540483477u;
+    v ^= v >> 16;
+    return float4(v >> 8) / 16777216.0;
+}
+
+// A convex rod, steepest at its flanks, within -1..1.
+float rod_slope(float v) {
+    float t = frac(v) * 2.0 - 1.0;
+    return -t * sqrt(0.19) / sqrt(1.0 - 0.81 * t * t);
+}
+
+// -1 and +1 faces with a smooth step 0.06 of a period wide at the ridge and the valley.
+float ridge_slope(float v) {
+    float f = abs(frac(v + 0.25) - 0.5) - 0.25;
+    return smoothstep(-0.03, 0.03, f) * 2.0 - 1.0;
+}
+
+// Jittered cells: concave dents, or convex bumps that fade out at the cell border.
+float2 cell_slope(float2 q, bool convex) {
+    float2 base = floor(q);
+    float2 nearest = float2(0.0, 0.0);
+    float d1 = 8.0;
+    float d2 = 8.0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            float2 cell = base + float2(x, y);
+            float2 off = q - (cell + 0.15 + 0.7 * relief_hash(cell).xy);
+            float d = length(off);
+            if (d < d1) {
+                d2 = d1;
+                d1 = d;
+                nearest = off;
+            } else {
+                d2 = min(d2, d);
+            }
+        }
+    }
+    if (!convex) {
+        return nearest;
+    }
+    return -nearest * smoothstep(0.0, 0.25, d2 - d1);
+}
+
+// About one cell in three holds a bubble that stays inside it.
+float2 bubble_slope(float2 q) {
+    float4 h = relief_hash(floor(q));
+    float radius = 0.10 + 0.18 * h.y;
+    float2 s = (frac(q) - (radius + (1.0 - 2.0 * radius) * h.zw)) / radius;
+    return (h.x < 1.0 / 3.0 && dot(s, s) < 1.0) ? s : float2(0.0, 0.0);
+}
+
+// Gradient of smooth value noise.
+float2 noise_slope(float2 q) {
+    float2 c = floor(q);
+    float2 f = q - c;
+    float v00 = relief_hash(c).x;
+    float v10 = relief_hash(c + float2(1.0, 0.0)).x;
+    float v01 = relief_hash(c + float2(0.0, 1.0)).x;
+    float v11 = relief_hash(c + float2(1.0, 1.0)).x;
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float2 du = 6.0 * f * (1.0 - f);
+    float k = v00 - v10 - v01 + v11;
+    return du * float2(v10 - v00 + k * u.y, v01 - v00 + k * u.x);
+}
+
+// Surface slope of the pattern at `px` from the shape centre, at most 1 long.
+float2 relief_slope(float2 px) {
+    int id = (int)round(surface.x);
+    float sn, cs;
+    sincos(surface.w, sn, cs);
+    float2 q = float2(cs * px.x + sn * px.y, cs * px.y - sn * px.x) / surface.y;
+    float2 s = float2(0.0, 0.0);
+    if (id == 1) {
+        s.x = frac(q.x) * 2.0 - 1.0;
+    } else if (id == 2) {
+        s.x = rod_slope(q.x);
+    } else if (id == 3) {
+        s = float2(rod_slope(q.x), rod_slope(q.y));
+    } else if (id == 4) {
+        s.x = ridge_slope(q.x);
+    } else if (id == 5) {
+        float2 turned = float2(q.x + q.y, q.y - q.x) * 0.70710678;
+        float2 r = float2(ridge_slope(turned.x), ridge_slope(turned.y));
+        s = float2(r.x - r.y, r.x + r.y) * 0.70710678;
+    } else if (id == 6 || id == 7) {
+        s = cell_slope(q, id == 7);
+    } else if (id == 8) {
+        s = bubble_slope(q);
+    } else if (id == 9) {
+        s = noise_slope(q * float2(1.0, 1.0 / 6.0)) * float2(1.0, 1.0 / 6.0);
+    } else if (id == 10) {
+        // Second octave: half the height at twice the frequency.
+        s = noise_slope(q) + noise_slope(q * 2.0 + 17.0);
+    }
+    s /= max(1.0, length(s));
+    return float2(cs * s.x - sn * s.y, sn * s.x + cs * s.y);
+}
+
+// Shortens a sample shift to the 24 px that stay inside the dirty-region halo.
+float2 cap_shift(float2 shift_px) {
+    return shift_px / max(1.0, length(shift_px) / 24.0);
+}
+
+// `relief` is the extra sample shift of the surface pattern, in px.
 float3 shade_refract(
     float2 local_uv,
     float2 inv_win,
@@ -210,7 +321,8 @@ float3 shade_refract(
     float bevel,
     float frost,
     float refraction,
-    float dispersion
+    float dispersion,
+    float2 relief
 ) {
     float edge_t = saturate(1.0 + dist / max(bevel, 1.0));
     // Snell deviation (IOR = 1.5) over a squircle meniscus, bending outward along the rim.
@@ -220,12 +332,12 @@ float3 shade_refract(
     float sin1 = slope * cos1;
     float sin2 = sin1 / 1.5;
     float cos2 = sqrt(1.0 - sin2 * sin2);
-    // tan(incident - refracted), over its limit 1 / sqrt(IOR^2 - 1).
+    // tan(incident - refracted), over its limit sqrt(IOR^2 - 1).
     float bend = (sin1 * cos2 - cos1 * sin2) / (cos1 * cos2 + sin1 * sin2) / sqrt(1.25)
         * smoothstep(0.0, 0.25, edge_t);
     // Capped below the dirty-region halo, so what the rim shows always triggers a redraw.
     float shift_px = min(bend * refraction * bevel * 1.4, 24.0);
-    float2 shift = normal * shift_px * inv_win;
+    float2 shift = cap_shift(normal * shift_px + relief) * inv_win;
     float clarity = 0.9 * edge_t * edge_t * saturate(refraction * 2.2);
 
     if (dispersion <= 0.01 || edge_t <= 0.01) {
@@ -233,8 +345,10 @@ float3 shade_refract(
     }
 
     float disp = dispersion * 0.10 * edge_t * edge_t;
-    float2 blue_shift = normal * min(shift_px * (1.0 + disp), 24.0) * inv_win;
-    float r = sample_backdrop(local_uv + shift * (1.0 - disp), frost, clarity).r;
+    // Only the rim disperses; the relief shift is the same for every channel.
+    float2 red_shift = cap_shift(normal * shift_px * (1.0 - disp) + relief) * inv_win;
+    float2 blue_shift = cap_shift(normal * min(shift_px * (1.0 + disp), 24.0) + relief) * inv_win;
+    float r = sample_backdrop(local_uv + red_shift, frost, clarity).r;
     float g = sample_backdrop(local_uv + shift, frost, clarity).g;
     float b = sample_backdrop(local_uv + blue_shift, frost, clarity).b;
     return float3(r, g, b);
@@ -277,8 +391,20 @@ float4 ps_glass(PsIn i) : SV_Target {
         float grain = look_b.z;
         float light_weight = look_b.w;
 
+        float2 relief = float2(0.0, 0.0);
+        float relief_light = 0.0;
+        [branch]
+        if (surface.x > 0.5 && surface.z > 0.0) {
+            float2 s = relief_slope(p);
+            relief = s * surface.z * min(surface.y * 0.5, 24.0);
+            float3 key = normalize(float3(-0.48, -0.78, 0.40));
+            float facing = saturate(dot(normalize(float3(-s * surface.z, 1.0)), key));
+            // Less what flat glass gets, so only slopes change the shade.
+            relief_light = 0.35 * rim_light * surface.z * (pow(facing, 8.0) - pow(key.z, 8.0));
+        }
+
         float3 col = shade_refract(
-            i.uv, inv_win, n, d, shape_params.z, frost, refraction, dispersion
+            i.uv, inv_win, n, d, shape_params.z, frost, refraction, dispersion, relief
         );
         float edge_t = saturate(1.0 + d / max(shape_params.z, 1.0));
         float ndotv = saturate(1.0 - edge_t * 0.78);
@@ -296,7 +422,7 @@ float4 ps_glass(PsIn i) : SV_Target {
         float spec = (rim_band * (0.45 + 0.55 * dir_key) + (bevel_glow * 0.10 + inner_glow) * dir_key + fresnel * 0.14) * rim_light;
         float bounce_spec = (rim_band * 0.22 + inner_glow * 0.35) * dir_bounce * rim_light;
         float3 spec_color = float3(1.0, 0.99, 0.97) * spec + float3(0.86, 0.94, 1.0) * bounce_spec;
-        col = saturate(col + spec_color * lerp(0.55, 0.80, light_weight));
+        col = saturate(col + spec_color * lerp(0.55, 0.80, light_weight) + relief_light);
 
         // Interactive cursor specular sheen near the pointer.
         if (shape_params.w > 0.001) {
@@ -345,7 +471,8 @@ float4 ps_glass(PsIn i) : SV_Target {
                     l_bevel,
                     frost * 0.18,
                     saturate(refraction * lens.params.z),
-                    saturate(dispersion * 1.25)
+                    saturate(dispersion * 1.25),
+                    float2(0.0, 0.0)
                 );
 
                 // Volumetric Beer-Lambert tint absorption for translucent stained crystal droplets.
@@ -368,7 +495,8 @@ float4 ps_glass(PsIn i) : SV_Target {
                 float l_spec = (spec_dome * 0.85 + l_rim * 0.55 + l_fresnel * 0.28 + caustic) * rim_light * lens.params.w;
                 l_col = saturate(l_col + float3(1.0, 0.99, 0.97) * l_spec * 0.72);
 
-                col = lerp(col, l_col, l_alpha);
+                // `lerp` at 1 can round away from l_col and leak what lies under the lens.
+                col = l_alpha >= 1.0 ? l_col : lerp(col, l_col, l_alpha);
             }
         }
 

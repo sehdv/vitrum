@@ -331,7 +331,8 @@ impl GlassRenderer {
             self.cursor_px,
             self.options.cursor_sheen,
             self.started_at.elapsed().as_secs_f32(),
-        );
+        )
+        .with_surface(self.options.look.surface.to_gpu());
 
         let rtv = self.dcomp.backbuffer_rtv()?;
         self.dcomp.discard_backbuffer(&context);

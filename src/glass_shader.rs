@@ -28,12 +28,16 @@ pub struct GlassConstants {
     pub look_a: [f32; 4],
     pub look_b: [f32; 4],
     pub tint_rgb_and_time: [f32; 4],
+    /// Relief as `[pattern id, scale in px, depth, angle in radians]`.
+    pub surface: [f32; 4],
     pub lenses: [GpuLens; MAX_LENSES],
 }
 
-// 8 * 16 bytes + 16 * 48 bytes = 896 bytes (exact multiple of 16 for HLSL cbuffer).
-const _: () = assert!(std::mem::size_of::<GlassConstants>() == 896);
+// 9 * 16 bytes + 16 * 48 bytes = 912 bytes (exact multiple of 16 for HLSL cbuffer).
+const _: () = assert!(std::mem::size_of::<GlassConstants>() == 912);
 const _: () = assert!(std::mem::size_of::<GlassConstants>().is_multiple_of(16));
+
+const FLAT_SURFACE: [f32; 4] = [0.0, 24.0, 0.0, 0.0];
 
 impl GlassConstants {
     /// Builds a sanitized GPU constant buffer from resolved look, shape, shadow, and lenses.
@@ -109,8 +113,21 @@ impl GlassConstants {
                 look.light_weight,
             ],
             tint_rgb_and_time: [look.tint_rgb[0], look.tint_rgb[1], look.tint_rgb[2], time],
+            surface: FLAT_SURFACE,
             lenses,
         }
+    }
+
+    /// Sets the relief. Scale and depth are bounded; any non-finite value gives flat glass.
+    #[must_use]
+    pub fn with_surface(mut self, surface: [f32; 4]) -> Self {
+        let [id, scale, depth, angle] = surface;
+        self.surface = if surface.iter().all(|v| v.is_finite()) {
+            [id, scale.clamp(4.0, 400.0), depth.clamp(0.0, 1.0), angle]
+        } else {
+            FLAT_SURFACE
+        };
+        self
     }
 }
 
@@ -176,6 +193,10 @@ impl GlassPipeline {
 #[cfg(test)]
 #[path = "tests/selfcheck_rim_optics.rs"]
 mod selfcheck_rim_optics;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_relief.rs"]
+mod selfcheck_relief;
 
 #[cfg(test)]
 mod tests {
