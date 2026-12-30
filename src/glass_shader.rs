@@ -218,6 +218,14 @@ mod selfcheck_merge;
 mod selfcheck_relief;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_relief_creases.rs"]
+mod selfcheck_relief_creases;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_relief_dispersion.rs"]
+mod selfcheck_relief_dispersion;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::blur::BlurPyramid;

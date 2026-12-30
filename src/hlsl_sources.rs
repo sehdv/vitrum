@@ -238,7 +238,7 @@ float ridge_slope(float v) {
     return smoothstep(-0.03, 0.03, f) * 2.0 - 1.0;
 }
 
-// Jittered cells: concave dents, or convex bumps that fade out at the cell border.
+// Jittered cells: concave dents or convex bumps, both fading to flat at the cell border.
 float2 cell_slope(float2 q, bool convex) {
     float2 base = floor(q);
     float2 nearest = float2(0.0, 0.0);
@@ -259,7 +259,8 @@ float2 cell_slope(float2 q, bool convex) {
         }
     }
     if (!convex) {
-        return nearest;
+        // A narrow band, so that most of each dent stays concave.
+        return nearest * smoothstep(0.0, 0.12, d2 - d1);
     }
     return -nearest * smoothstep(0.0, 0.25, d2 - d1);
 }
@@ -269,7 +270,10 @@ float2 bubble_slope(float2 q) {
     float4 h = relief_hash(floor(q));
     float radius = 0.10 + 0.18 * h.y;
     float2 s = (frac(q) - (radius + (1.0 - 2.0 * radius) * h.zw)) / radius;
-    return (h.x < 1.0 / 3.0 && dot(s, s) < 1.0) ? s : float2(0.0, 0.0);
+    float r = length(s);
+    // Flat again at the edge; a small bubble bends less, so none has a steeper step.
+    float bend = sin(3.14159265 * r) * (radius / 0.28) / max(r, 1e-4);
+    return (h.x < 1.0 / 3.0 && r < 1.0) ? s * bend : float2(0.0, 0.0);
 }
 
 // Gradient of smooth value noise.
@@ -352,14 +356,15 @@ float3 shade_refract(
     float2 shift = cap_shift(normal * shift_px + relief) * inv_win;
     float clarity = 0.9 * edge_t * edge_t * saturate(refraction * 2.2);
 
-    if (dispersion <= 0.01 || edge_t <= 0.01) {
+    if (dispersion <= 0.01 || (edge_t <= 0.01 && all(relief == float2(0.0, 0.0)))) {
         return sample_backdrop(local_uv + shift, frost, clarity);
     }
 
     float disp = dispersion * 0.10 * edge_t * edge_t;
-    // Only the rim disperses; the relief shift is the same for every channel.
-    float2 red_shift = cap_shift(normal * shift_px * (1.0 - disp) + relief) * inv_win;
-    float2 blue_shift = cap_shift(normal * min(shift_px * (1.0 + disp), 24.0) + relief) * inv_win;
+    // The relief splits the colours more than the rim does, and over the whole pane.
+    float relief_disp = dispersion * 0.25;
+    float2 red_shift = cap_shift(normal * shift_px * (1.0 - disp) + relief * (1.0 - relief_disp)) * inv_win;
+    float2 blue_shift = cap_shift(normal * shift_px * (1.0 + disp) + relief * (1.0 + relief_disp)) * inv_win;
     float r = sample_backdrop(local_uv + red_shift, frost, clarity).r;
     float g = sample_backdrop(local_uv + shift, frost, clarity).g;
     float b = sample_backdrop(local_uv + blue_shift, frost, clarity).b;
