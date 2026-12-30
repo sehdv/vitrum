@@ -1,0 +1,3 @@
+time	what	why	evidence	result
+2026-12-30	A still source hands out CapturedFrame	render_frame needs only texture, size, area and changed areas	src/renderer.rs:310-366	planned
+2026-12-30	No new crate for pictures	Windows decodes them itself	WIC, SPI_GETDESKWALLPAPER	planned
