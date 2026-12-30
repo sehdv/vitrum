@@ -57,6 +57,7 @@ mod hit_region;
 mod hlsl_sources;
 mod interop;
 mod keybind;
+mod keyframes;
 mod layout;
 mod lens;
 mod liquid;
@@ -107,6 +108,7 @@ pub use hdr::{
 pub use hit_region::{HitRegion, HitRegionMap};
 pub use interop::HasRawHwnd;
 pub use keybind::{KeyCode, Modifiers, Shortcut, ShortcutRegistry};
+pub use keyframes::{Keyframe, Keyframes, StaggerFrom, stagger_delay};
 pub use layout::{CrossAlign, StackAxis, layout_stack};
 pub use lens::{GpuLens, LensBank, LensSpec, MAX_LENSES};
 pub use liquid::{FrostFade, GpuLiquid, LiquidParams};
