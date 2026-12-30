@@ -9,7 +9,7 @@
 
 ## 3. Wiring
 - [x] 3.1 Renderer keeps and springs the parameters (units/06)
-- [ ] 3.2 Engine command, kept across re-attachment (units/07)
+- [x] 3.2 Engine command, kept across re-attachment (units/07)
 - [ ] 3.3 README and showcase (units/08)
 
 ## 4. Proof
