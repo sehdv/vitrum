@@ -17,7 +17,7 @@
 //!
 //! let mut presets = PresetRegistry::with_builtins();
 //! let vision = presets.get("vision_glass").unwrap();
-//! assert_eq!(presets.names().len(), 10);
+//! assert_eq!(presets.names().len(), 23);
 //!
 //! let options = GlassOptions {
 //!     look: vision,

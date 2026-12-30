@@ -13,7 +13,7 @@
 
 - [ ] 3.1 Pattern transitions (units/04-transition.md)
 - [x] 3.2 Text configuration (units/05-config.md)
-- [ ] 3.3 Built-in preset names (units/06-registry.md)
+- [x] 3.3 Built-in preset names (units/06-registry.md)
 - [ ] 3.4 Relief in the shader (units/07-relief-shader.md)
 
 ## 4. Finish
