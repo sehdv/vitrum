@@ -70,6 +70,7 @@ mod optics;
 mod power;
 mod presenter;
 mod preset_registry;
+mod press;
 mod quality;
 mod recovery;
 mod renderer;
@@ -121,6 +122,7 @@ pub use optics::{beer_lambert_transmittance, fresnel_schlick, ior_to_f0};
 pub use power::{PowerPolicy, PowerSource, query_power_source};
 pub use presenter::{BlurBackdrop, window_uv_rect};
 pub use preset_registry::PresetRegistry;
+pub use press::PressDeform;
 pub use quality::{QualityTier, scaled_blur_dimensions};
 pub use recovery::{
     RecoveryBackoff, SLEEP_RESUME_GAP, detect_sleep_resume, is_device_lost, is_recoverable_error,
