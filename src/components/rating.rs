@@ -1,6 +1,7 @@
 //! Liquid glass star rating control.
 
 use crate::components::UiRect;
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -31,6 +32,25 @@ impl GlassRating {
     pub fn set_rating(&mut self, rating: usize) {
         self.rating = rating.min(self.max_stars);
         self.glow.set_target(self.rating as f32);
+    }
+
+    /// Right/Up add a star, Left/Down remove one, Home clears, End fills and a
+    /// digit sets that rating if it exists. Returns the new rating, or `None`
+    /// when it does not change.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<usize> {
+        let rating = match key {
+            KeyCode::Right | KeyCode::Up => self.rating.saturating_add(1),
+            KeyCode::Left | KeyCode::Down => self.rating.saturating_sub(1),
+            KeyCode::Home => 0,
+            KeyCode::End => self.max_stars,
+            KeyCode::Char(c) => c.to_digit(10)? as usize,
+            _ => return None,
+        };
+        if rating > self.max_stars || rating == self.rating {
+            return None;
+        }
+        self.set_rating(rating);
+        Some(rating)
     }
 
     /// Returns the current rating.
