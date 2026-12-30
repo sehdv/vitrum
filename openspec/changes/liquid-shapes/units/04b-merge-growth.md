@@ -13,16 +13,22 @@ A member at opacity 0.02 takes part in the folding with its full size. Wherever 
 
 ## New rule, replaces behaviour 3 of units/04 (the weight reduction by opacity ratio goes away, and so does k')
 - M = the largest opacity in the group. r = opacity / M for each member.
-- Its distance in the group is d + (1 - r) (m + k) with m = the smaller half side of the member. At r near 0 it reaches nobody; at r = 1 it is the true shape.
+- Its distance in the group is d + (1 - r) (m + k + 2) with m = the smaller half side of the member. At r near 0 it reaches nobody; at r = 1 it is the true shape.
 - Fold with the plain k: h = clamp(0.5 + 0.5 (d_a - d_b) / k, 0, 1); below k = 0.001 take the nearer one. Every value v = lerp(v_a, v_b, h), d additionally minus k h (1 - h).
-- Group alpha = max(coverage(group distance) * blended opacity, each member's opacity * coverage of its distance in the group). The contact shadow uses the group distance and the larger of the blended opacity and those member terms.
+- Group alpha = max(coverage(group distance) * blended opacity, each member's opacity * coverage of its distance in the group). The contact shadow is the strongest of: the group distance at the blended opacity, and each member's distance in the group at its own opacity.
 - A member whose h is 0 contributes nothing: do not compute its normal.
 
 ## Tests that change (the file is not committed, so it may be rewritten)
-- Fade: with full optics, at member opacity 0.02 every pixel is within 8/255 of the image without the member; over the sweep the outline of the group (alpha of a tint-only look) moves at most 2.5 px per step of 0.02 at k = 64; the solid lens never gets thinner.
+- Fade: with full optics, at member opacity 0.02 every pixel is within 8/255 of the image without the member; over the sweep the outline of the group (alpha of a tint-only look) moves at most 2.5 px per step of 0.02 at k = 64 for members centred on or in the solid lens (a separate droplet that closes a neck may move faster); the solid lens never gets thinner.
 - Small k: a member at opacity 0.003 leaves the solid lens unchanged within 1/255 for k = 0.0005, 0.001, 0.3 and 0.5.
 - Far apart: equal opacities only, gap at least max(k + 12, k/2 + 28) + 2 px.
 - Equal opacities below 1 (all 0.6): the group has its full size.
 
 Check: `cargo test -p vitrum --lib glass_shader::`.
 Expected size: fewer lines than now in fold_lens.
+
+## Limits (settled after the attack)
+- "A faint member leaves the solid lens alone" holds for a merge distance from 1 px and half sizes up to 140 px at opacity 0.02.
+- The outline has no jumps. A jump keeps its size however small the opacity step is, a fast but steady movement does not. So wherever a step of 0.02 moves the outline by more than (m + k + 2) x 0.02 + 0.5 px, the same step cut into 8 parts moves it by at most half of that movement plus 0.5 px per part.
+- Fifteen members at opacity 0.02 together change a pixel by at most 32/255 (measured: 21).
+- A member far from the others stays invisible until r m > (1 - r)(k + 2).

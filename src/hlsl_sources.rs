@@ -366,6 +366,124 @@ float3 shade_refract(
     return float3(r, g, b);
 }
 
+// What one lens, or one merged group, contributes at a pixel.
+struct LensValues {
+    float dist;
+    float2 normal;
+    float2 nd;        // dome coordinate, -1..1 across the lens
+    float bevel;
+    float opacity;
+    float refraction; // boost
+    float rim;        // boost
+    float4 tint;
+};
+
+float lens_coverage(float dist) {
+    return smoothstep(0.75, -0.75, dist);
+}
+
+float2 lens_normal(GpuLens lens, float2 px) {
+    return sdf_normal(px - lens.rect.xy, lens.rect.zw, lens.params.x, liquid.z);
+}
+
+float contact_shadow(float dist, float opacity) {
+    return exp(-pow(max(dist, 0.0) / 10.0, 2.0) * 2.0) * 0.18 * opacity;
+}
+
+// Everything but the normal, which is only worth computing where it counts.
+LensValues lens_values(GpuLens lens, float2 px) {
+    float2 lp = px - lens.rect.xy;
+    LensValues v;
+    v.dist = sdf_box(lp, lens.rect.zw, lens.params.x, liquid.z);
+    v.normal = float2(0.0, 0.0);
+    v.nd = clamp(lp / max(lens.rect.zw, float2(1.0, 1.0)), float2(-1.0, -1.0), float2(1.0, 1.0));
+    v.bevel = min(min(lens.rect.z, lens.rect.w) * 0.72, 24.0);
+    v.opacity = lens.params.y;
+    v.refraction = lens.params.z;
+    v.rim = lens.params.w;
+    v.tint = lens.tint;
+    return v;
+}
+
+// A member fainter than `top` stands further out: it joins as a smaller droplet that grows.
+LensValues member_values(GpuLens lens, float2 px, float top, float merge_px) {
+    LensValues v = lens_values(lens, px);
+    float reach = min(lens.rect.z, lens.rect.w) + merge_px + 2.0;
+    v.dist += (top - v.opacity) / top * reach; // exactly 0 at `top`
+    return v;
+}
+
+// Polynomial smooth minimum of the two distances; every value follows its weight.
+// `b` comes without its normal, which is read only if it has a weight.
+LensValues fold_lens(LensValues a, LensValues b, GpuLens b_lens, float2 px, float k) {
+    float h = k < 0.001
+        ? (b.dist < a.dist ? 1.0 : 0.0)
+        : saturate(0.5 + 0.5 * (a.dist - b.dist) / k);
+    if (h <= 0.0) {
+        return a;
+    }
+    LensValues v;
+    v.dist = lerp(a.dist, b.dist, h) - k * h * (1.0 - h);
+    v.normal = lerp(a.normal, lens_normal(b_lens, px), h);
+    v.nd = lerp(a.nd, b.nd, h);
+    v.bevel = lerp(a.bevel, b.bevel, h);
+    v.opacity = lerp(a.opacity, b.opacity, h);
+    v.refraction = lerp(a.refraction, b.refraction, h);
+    v.rim = lerp(a.rim, b.rim, h);
+    v.tint = lerp(a.tint, b.tint, h);
+    return v;
+}
+
+// Draws a lens, or a merged group, over `col`.
+float3 draw_lens(
+    float3 col,
+    LensValues v,
+    float alpha,
+    float2 local_uv,
+    float2 inv_win,
+    float frost,
+    float refraction,
+    float dispersion,
+    float rim_light
+) {
+    float dome_z = sqrt(saturate(1.0 - dot(v.nd, v.nd) * 0.88));
+    float3 n3 = normalize(float3(v.nd * 0.92, dome_z));
+
+    float3 l_col = shade_refract(
+        local_uv,
+        inv_win,
+        v.normal,
+        v.dist,
+        v.bevel,
+        frost * 0.18,
+        saturate(refraction * v.refraction),
+        saturate(dispersion * 1.25),
+        float2(0.0, 0.0)
+    );
+
+    // Volumetric Beer-Lambert tint absorption for translucent stained crystal droplets.
+    float l_tint_a = saturate(v.tint.a);
+    if (l_tint_a > 0.001) {
+        l_col = beer_lambert_absorb(l_col, v.tint.rgb, l_tint_a, 0.75);
+        l_col = lerp(l_col, v.tint.rgb, l_tint_a * 0.42);
+    }
+
+    float l_ndotv = saturate(n3.z);
+    float l_fresnel = fresnel_schlick(l_ndotv);
+
+    float3 light_dir = normalize(float3(-0.48, -0.78, 0.40));
+    float3 bounce_dir = normalize(float3(0.45, 0.76, 0.46));
+    float spec_dome = pow(saturate(dot(n3, light_dir)), 28.0);
+    float caustic = pow(saturate(dot(n3, bounce_dir)), 6.0) * 0.28;
+    float l_rim = smoothstep(-2.2, 0.0, v.dist) * smoothstep(0.75, -0.35, v.dist);
+
+    float l_spec = (spec_dome * 0.85 + l_rim * 0.55 + l_fresnel * 0.28 + caustic) * rim_light * v.rim;
+    l_col = saturate(l_col + float3(1.0, 0.99, 0.97) * l_spec * 0.72);
+
+    // `lerp` at 1 can round away from l_col and leak what lies under the lens.
+    return alpha >= 1.0 ? l_col : lerp(col, l_col, alpha);
+}
+
 float4 ps_glass(PsIn i) : SV_Target {
     float2 win_size = max(win_size_and_uv_min.xy, float2(1.0, 1.0));
     float2 inv_win = 1.0 / win_size;
@@ -451,65 +569,65 @@ float4 ps_glass(PsIn i) : SV_Target {
         }
 
         // Composite up to MAX_LENSES floating refractive glass pills in the same pass.
-        int lens_count = (int)shadow_params.w;
+        // Lenses of the merge group are one shape, drawn where its first member stands.
+        int lens_count = min((int)shadow_params.w, MAX_LENSES);
+        uint merge_mask = liquid.x > 0.0 ? (uint)liquid.y : 0u;
+        bool group_drawn = false;
+        float top = 0.0; // the largest opacity in the group
+        [loop]
+        for (int m = 0; m < lens_count; m++) {
+            if ((merge_mask & (1u << m)) != 0u) {
+                top = max(top, lenses[m].params.y);
+            }
+        }
         for (int idx = 0; idx < MAX_LENSES; idx++) {
             if (idx >= lens_count) {
                 break;
             }
-            GpuLens lens = lenses[idx];
-            float op = lens.params.y;
-            if (op <= 0.002) {
+            float op = lenses[idx].params.y;
+            bool grouped = (merge_mask & (1u << idx)) != 0u;
+            if (op <= 0.002 || (grouped && group_drawn)) {
                 continue;
             }
-            float2 lp = px - lens.rect.xy;
-            float ld = sdf_box(lp, lens.rect.zw, lens.params.x, liquid.z);
-            float l_alpha = smoothstep(0.75, -0.75, ld) * op;
+            LensValues v;
+            if (grouped) {
+                v = member_values(lenses[idx], px, top, liquid.x);
+            } else {
+                v = lens_values(lenses[idx], px);
+            }
+            // The strongest member by itself, so a fading one never thins another.
+            float own_alpha = lens_coverage(v.dist) * op;
+            float shade = contact_shadow(v.dist, op);
+            if (grouped || own_alpha > 0.001) {
+                v.normal = lens_normal(lenses[idx], px);
+            }
+            if (grouped) {
+                group_drawn = true;
+                int members = 1;
+                [loop]
+                for (int j = idx + 1; j < lens_count; j++) {
+                    float other_op = lenses[j].params.y;
+                    if (other_op > 0.002 && (merge_mask & (1u << j)) != 0u) {
+                        LensValues other = member_values(lenses[j], px, top, liquid.x);
+                        own_alpha = max(own_alpha, lens_coverage(other.dist) * other_op);
+                        shade = max(shade, contact_shadow(other.dist, other_op));
+                        v = fold_lens(v, other, lenses[j], px, liquid.x);
+                        members++;
+                    }
+                }
+                // Left alone for one member, which must not change by rounding.
+                if (members > 1) {
+                    v.normal /= max(length(v.normal), 0.25);
+                }
+                shade = max(shade, contact_shadow(v.dist, v.opacity));
+            }
+            float alpha = max(lens_coverage(v.dist) * v.opacity, own_alpha);
 
             // Soft lens contact shadow on base glass.
-            float l_shad = exp(-pow(max(ld, 0.0) / 10.0, 2.0) * 2.0) * 0.18 * op * (1.0 - l_alpha);
-            col *= (1.0 - l_shad);
+            col *= (1.0 - shade * (1.0 - alpha));
 
-            if (l_alpha > 0.001) {
-                float2 ln = sdf_normal(lp, lens.rect.zw, lens.params.x, liquid.z);
-                float2 nd = clamp(lp / max(lens.rect.zw, float2(1.0, 1.0)), float2(-1.0, -1.0), float2(1.0, 1.0));
-                float dome_z = sqrt(saturate(1.0 - dot(nd, nd) * 0.88));
-                float3 n3 = normalize(float3(nd * 0.92, dome_z));
-
-                float l_bevel = min(min(lens.rect.z, lens.rect.w) * 0.72, 24.0);
-                float3 l_col = shade_refract(
-                    i.uv,
-                    inv_win,
-                    ln,
-                    ld,
-                    l_bevel,
-                    frost * 0.18,
-                    saturate(refraction * lens.params.z),
-                    saturate(dispersion * 1.25),
-                    float2(0.0, 0.0)
-                );
-
-                // Volumetric Beer-Lambert tint absorption for translucent stained crystal droplets.
-                float l_tint_a = saturate(lens.tint.a);
-                if (l_tint_a > 0.001) {
-                    l_col = beer_lambert_absorb(l_col, lens.tint.rgb, l_tint_a, 0.75);
-                    l_col = lerp(l_col, lens.tint.rgb, l_tint_a * 0.42);
-                }
-
-                float l_edge = saturate(1.0 + ld / max(l_bevel, 1.0));
-                float l_ndotv = saturate(n3.z);
-                float l_fresnel = fresnel_schlick(l_ndotv);
-
-                float3 light_dir = normalize(float3(-0.48, -0.78, 0.40));
-                float3 bounce_dir = normalize(float3(0.45, 0.76, 0.46));
-                float spec_dome = pow(saturate(dot(n3, light_dir)), 28.0);
-                float caustic = pow(saturate(dot(n3, bounce_dir)), 6.0) * 0.28;
-                float l_rim = smoothstep(-2.2, 0.0, ld) * smoothstep(0.75, -0.35, ld);
-
-                float l_spec = (spec_dome * 0.85 + l_rim * 0.55 + l_fresnel * 0.28 + caustic) * rim_light * lens.params.w;
-                l_col = saturate(l_col + float3(1.0, 0.99, 0.97) * l_spec * 0.72);
-
-                // `lerp` at 1 can round away from l_col and leak what lies under the lens.
-                col = l_alpha >= 1.0 ? l_col : lerp(col, l_col, l_alpha);
+            if (alpha > 0.001) {
+                col = draw_lens(col, v, alpha, i.uv, inv_win, frost, refraction, dispersion, rim_light);
             }
         }
 
