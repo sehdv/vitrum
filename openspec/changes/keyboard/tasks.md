@@ -1,5 +1,5 @@
 ## 1. Base
-- [ ] 1.1 Key codes (units/01)
+- [x] 1.1 Key codes (units/01)
 - [ ] 1.2 Focus manager (units/02)
 
 ## 2. Controls

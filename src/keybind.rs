@@ -45,6 +45,16 @@ pub enum KeyCode {
     Left,
     Right,
     Backspace,
+    /// Jumps to the start.
+    Home,
+    /// Jumps to the end.
+    End,
+    /// Moves one page back.
+    PageUp,
+    /// Moves one page forward.
+    PageDown,
+    /// Forward delete, distinct from `Backspace`.
+    Delete,
 }
 
 /// Normalized keyboard shortcut (`Modifiers + KeyCode`).
