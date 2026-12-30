@@ -1,6 +1,7 @@
 //! Numeric `-/+` liquid-glass stepper control with clamped bounds and press feedback.
 
 use crate::components::{PointerEvent, UiRect};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -14,6 +15,8 @@ pub struct GlassStepper {
     step_by: i32,
     active_side: Option<i8>,
     pulse: Spring1D,
+    /// Seconds until a key press releases itself; keys send no release event.
+    key_hold: f32,
 }
 
 impl GlassStepper {
@@ -29,6 +32,7 @@ impl GlassStepper {
             step_by: step_by.max(1),
             active_side: None,
             pulse: Spring1D::new(0.0, 30.0),
+            key_hold: 0.0,
         }
     }
 
@@ -42,34 +46,77 @@ impl GlassStepper {
                     return None;
                 }
                 let mid = self.bounds.center()[0];
-                let delta = if x < mid {
-                    self.active_side = Some(-1);
-                    -self.step_by
+                let (side, delta) = if x < mid {
+                    (-1, -self.step_by)
                 } else {
-                    self.active_side = Some(1);
-                    self.step_by
+                    (1, self.step_by)
                 };
-                self.pulse.set_target(1.0);
-                let next = self.value.saturating_add(delta).clamp(self.min, self.max);
-                if next != self.value {
-                    self.value = next;
-                    Some(next)
-                } else {
-                    None
-                }
+                self.key_hold = 0.0;
+                self.press(side);
+                self.set_value(self.value.saturating_add(delta))
             }
             PointerEvent::Up { .. } | PointerEvent::Leave => {
-                self.active_side = None;
-                self.pulse.set_target(0.0);
+                self.release();
                 None
             }
             PointerEvent::Move { .. } => None,
         }
     }
 
+    /// Arrows move one step, `PageUp`/`PageDown` ten, `Home`/`End` to the bounds,
+    /// with a short press pulse on the matching half.
+    /// Returns `Some(new_value)` whenever the value changes.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<i32> {
+        // Unsigned: ten steps can be longer than `i32::MAX`.
+        let page = self.step_by.unsigned_abs().saturating_mul(10);
+        let next = match key {
+            KeyCode::Up | KeyCode::Right => self.value.saturating_add(self.step_by),
+            KeyCode::Down | KeyCode::Left => self.value.saturating_sub(self.step_by),
+            KeyCode::PageUp => self.value.saturating_add_unsigned(page),
+            KeyCode::PageDown => self.value.saturating_sub_unsigned(page),
+            KeyCode::Home => self.min,
+            KeyCode::End => self.max,
+            _ => return None,
+        };
+        let old = self.value;
+        let next = self.set_value(next)?;
+        // A held pointer press keeps its highlight.
+        if self.active_side.is_none() || self.key_hold > 0.0 {
+            self.press(if next < old { -1 } else { 1 });
+            self.key_hold = 0.12;
+        }
+        Some(next)
+    }
+
     /// Advances press-pulse spring by `dt_secs`. Returns `true` while animating.
     pub fn step(&mut self, dt_secs: f32) -> bool {
-        self.pulse.step(dt_secs)
+        if self.key_hold > 0.0 && dt_secs.is_finite() && dt_secs > 0.0 {
+            self.key_hold -= dt_secs;
+            if self.key_hold <= 0.0 {
+                self.release();
+            }
+        }
+        self.pulse.step(dt_secs) || self.key_hold > 0.0
+    }
+
+    fn press(&mut self, side: i8) {
+        self.active_side = Some(side);
+        self.pulse.set_target(1.0);
+    }
+
+    fn release(&mut self) {
+        self.key_hold = 0.0;
+        self.active_side = None;
+        self.pulse.set_target(0.0);
+    }
+
+    fn set_value(&mut self, value: i32) -> Option<i32> {
+        let next = value.clamp(self.min, self.max);
+        if next == self.value {
+            return None;
+        }
+        self.value = next;
+        Some(next)
     }
 
     /// Returns the current integer value.

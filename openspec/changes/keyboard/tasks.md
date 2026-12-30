@@ -7,7 +7,7 @@
 - [ ] 2.2 switch (units/04)
 - [x] 2.3 slider (units/05)
 - [x] 2.4 range_slider (units/06)
-- [ ] 2.5 stepper (units/07)
+- [x] 2.5 stepper (units/07)
 - [x] 2.6 checkbox (units/08)
 - [x] 2.7 radio_group (units/09)
 - [ ] 2.8 select (units/10)
