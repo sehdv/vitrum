@@ -34,6 +34,14 @@
 - [ ] 2.29 popover (units/31)
 - [ ] 2.30 modal (units/32)
 - [ ] 2.31 drawer (units/33)
+- [ ] 2.32 avatar_ring (units/34)
+- [ ] 2.33 carousel (units/35)
+- [ ] 2.34 fab (units/36)
+- [ ] 2.35 media_card (units/37)
+- [ ] 2.36 notification_stack (units/38)
+- [ ] 2.37 search_pill (units/39)
+- [ ] 2.38 status_bar (units/40)
+- [ ] 2.39 volume_hud (units/41)
 
 ## 3. Documentation
 - [ ] 3.1 README
