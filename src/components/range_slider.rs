@@ -1,6 +1,7 @@
 //! Dual-thumb liquid-glass range slider (`[low..=high]`) with magnifying scrub thumbs.
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -18,6 +19,8 @@ pub struct GlassRangeSlider {
     high: f32,
     min_gap: f32,
     dragging: Option<ActiveThumb>,
+    /// Thumb the keys act on: the last dragged or switched one.
+    active: ActiveThumb,
     low_spring: Spring1D,
     high_spring: Spring1D,
 }
@@ -38,6 +41,7 @@ impl GlassRangeSlider {
             high: hi,
             min_gap,
             dragging: None,
+            active: ActiveThumb::Low,
             low_spring: Spring1D::new(lo, 30.0),
             high_spring: Spring1D::new(hi, 30.0),
         }
@@ -53,22 +57,70 @@ impl GlassRangeSlider {
                 let t = self.x_to_t(x)?;
                 let d_low = (t - self.low).abs();
                 let d_high = (t - self.high).abs();
-                self.dragging = Some(if d_low <= d_high {
+                self.active = if d_low <= d_high {
                     ActiveThumb::Low
                 } else {
                     ActiveThumb::High
-                });
-                Some(self.apply_drag(t))
+                };
+                self.dragging = Some(self.active);
+                Some(self.apply_drag(self.active, t))
             }
             PointerEvent::Move { x, .. } => {
-                self.dragging?;
+                let thumb = self.dragging?;
                 let t = self.x_to_t(x)?;
-                Some(self.apply_drag(t))
+                Some(self.apply_drag(thumb, t))
             }
             PointerEvent::Up { .. } | PointerEvent::Leave => {
                 self.dragging = None;
                 None
             }
+        }
+    }
+
+    /// Moves the active thumb as on a slider, never past the other one; Enter or
+    /// Space switches thumbs. Returns `Some((low, high))` when the range changes.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<(f32, f32)> {
+        let value = match self.active {
+            ActiveThumb::Low => self.low,
+            ActiveThumb::High => self.high,
+        };
+        let target = match key {
+            KeyCode::Right | KeyCode::Up => value + 0.01,
+            KeyCode::Left | KeyCode::Down => value - 0.01,
+            KeyCode::PageUp => value + 0.1,
+            KeyCode::PageDown => value - 0.1,
+            KeyCode::Home => 0.0,
+            KeyCode::End => 1.0,
+            KeyCode::Enter | KeyCode::Space => {
+                self.active = match self.active {
+                    ActiveThumb::Low => ActiveThumb::High,
+                    ActiveThumb::High => ActiveThumb::Low,
+                };
+                return None;
+            }
+            _ => return None,
+        };
+        // Repeated steps round: a hair short of an end of the track is the end.
+        let target = if target < 1e-6 {
+            0.0
+        } else if target > 1.0 - 1e-6 {
+            1.0
+        } else {
+            target
+        };
+        // A thumb a hair off the other thumb's limit is at it: no change.
+        if (self.clamp_thumb(self.active, target) - value).abs() < 1e-6 {
+            return None;
+        }
+        Some(self.apply_drag(self.active, target))
+    }
+
+    /// Returns the thumb the keys act on: `0` lower, `1` upper.
+    #[must_use]
+    pub fn active_thumb(&self) -> usize {
+        match self.active {
+            ActiveThumb::Low => 0,
+            ActiveThumb::High => 1,
         }
     }
 
@@ -100,17 +152,24 @@ impl GlassRangeSlider {
         ]
     }
 
-    fn apply_drag(&mut self, t: f32) -> (f32, f32) {
-        match self.dragging {
-            Some(ActiveThumb::Low) => {
-                self.low = t.clamp(0.0, (self.high - self.min_gap).max(0.0));
-                self.low_spring.set_target(self.low);
+    fn clamp_thumb(&self, thumb: ActiveThumb, t: f32) -> f32 {
+        match thumb {
+            ActiveThumb::Low => t.clamp(0.0, (self.high - self.min_gap).max(0.0)),
+            ActiveThumb::High => t.clamp((self.low + self.min_gap).min(1.0), 1.0),
+        }
+    }
+
+    fn apply_drag(&mut self, thumb: ActiveThumb, t: f32) -> (f32, f32) {
+        let value = self.clamp_thumb(thumb, t);
+        match thumb {
+            ActiveThumb::Low => {
+                self.low = value;
+                self.low_spring.set_target(value);
             }
-            Some(ActiveThumb::High) => {
-                self.high = t.clamp((self.low + self.min_gap).min(1.0), 1.0);
-                self.high_spring.set_target(self.high);
+            ActiveThumb::High => {
+                self.high = value;
+                self.high_spring.set_target(value);
             }
-            None => {}
         }
         (self.low, self.high)
     }
