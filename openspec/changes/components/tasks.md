@@ -2,7 +2,7 @@
 
 ## 1. Independent parts
 - [ ] 1.1 Text editing (units/01-text-edit.md)
-- [ ] 1.2 Spinner (units/02-spinner.md)
+- [x] 1.2 Spinner (units/02-spinner.md)
 - [ ] 1.3 Toggle group (units/03-toggle-group.md)
 - [ ] 1.4 Menu (units/04-menu.md)
 - [ ] 1.5 Code input (units/05-code-input.md)
