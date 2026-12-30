@@ -5,7 +5,7 @@
 - [x] 1.2 Spinner (units/02-spinner.md)
 - [ ] 1.3 Toggle group (units/03-toggle-group.md)
 - [ ] 1.4 Menu (units/04-menu.md)
-- [ ] 1.5 Code input (units/05-code-input.md)
+- [x] 1.5 Code input (units/05-code-input.md)
 
 ## 2. Built on them
 - [ ] 2.1 Menu bar (units/06-menubar.md)
