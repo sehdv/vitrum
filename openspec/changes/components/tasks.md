@@ -1,0 +1,19 @@
+# Tasks
+
+## 1. Independent parts
+- [ ] 1.1 Text editing (units/01-text-edit.md)
+- [ ] 1.2 Spinner (units/02-spinner.md)
+- [ ] 1.3 Toggle group (units/03-toggle-group.md)
+- [ ] 1.4 Menu (units/04-menu.md)
+- [ ] 1.5 Code input (units/05-code-input.md)
+
+## 2. Built on them
+- [ ] 2.1 Menu bar (units/06-menubar.md)
+- [ ] 2.2 Combo box (units/07-combobox.md)
+- [ ] 2.3 Scroll area (units/08-scroll-area.md)
+- [ ] 2.4 Table (units/09-table.md)
+- [ ] 2.5 Text area (units/10-text-area.md)
+- [ ] 2.6 Pill input uses the text editing (units/11-pill-input.md)
+
+## 3. Finish
+- [ ] 3.1 README and showcase
