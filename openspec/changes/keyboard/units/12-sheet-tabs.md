@@ -9,7 +9,7 @@ Stop rule: report a wrong or unclear spec instead of guessing.
 `pub fn on_key(&mut self, key: KeyCode)` with the return type of on_pointer, unless stated below. KeyCode is in src/keybind.rs.
 
 ## Keys
-Right: next; Left: previous, both wrap; Home, End: ends.
+Down, Right: next; Up, Left: previous, both wrap; Home, End: ends.
 
 ## Behaviour
 - A key acts through the same functions as the pointer (setters, springs, events), so state, animation and return value are those of the matching pointer action.

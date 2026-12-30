@@ -9,7 +9,7 @@
 - [ ] 2.4 range_slider (units/06)
 - [ ] 2.5 stepper (units/07)
 - [ ] 2.6 checkbox (units/08)
-- [ ] 2.7 radio_group (units/09)
+- [x] 2.7 radio_group (units/09)
 - [ ] 2.8 select (units/10)
 - [ ] 2.9 tabs (units/11)
 - [ ] 2.10 sheet_tabs (units/12)
