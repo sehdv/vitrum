@@ -76,7 +76,8 @@ jobs:
               cargo test --lib frame_bounds:: &&
               cargo test --lib hit_region:: &&
               cargo test --lib dpi:: &&
-              cargo test --lib surface::
+              cargo test --lib surface:: &&
+              cargo test --lib liquid::
           - suite: shaders-and-gpu
             cmd: >-
               cargo test --lib d3d:: &&

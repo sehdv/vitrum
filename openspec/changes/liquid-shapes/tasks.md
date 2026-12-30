@@ -1,5 +1,5 @@
 ## 1. Values
-- [ ] 1.1 LiquidParams with bounds and packing (units/01)
+- [x] 1.1 LiquidParams with bounds and packing (units/01)
 - [ ] 1.2 Merge mask follows packed lenses (units/02)
 
 ## 2. Shader
