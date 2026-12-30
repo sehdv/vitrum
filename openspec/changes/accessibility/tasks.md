@@ -1,0 +1,18 @@
+# Tasks
+
+## 1. Settings
+- [ ] 1.1 Solid panes and system colour (units/01-solid.md)
+- [ ] 1.2 The engine follows the settings (units/02-follow.md)
+- [ ] 1.3 No animations when switched off (units/03-still.md)
+
+## 2. Screen readers
+- [ ] 2.1 Tree type (units/04-tree.md)
+- [ ] 2.2 Window adapter (units/05-adapter.md)
+- [ ] 2.3 Values: slider, range slider, dial, stepper, rating, volume and similar (units/06-values.md)
+- [ ] 2.4 Choices: checkbox, switch, radio, select, tabs and similar (units/07-choices.md)
+- [ ] 2.5 Actions and containers: button, chip, navigation, modal and similar (units/08-containers.md)
+
+## 3. Finish
+- [ ] 3.1 High-contrast outline (after the shader work is merged in)
+- [ ] 3.2 README
+- [ ] 3.3 A real window read by a UI Automation client
