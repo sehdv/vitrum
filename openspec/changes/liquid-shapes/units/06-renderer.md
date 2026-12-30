@@ -14,7 +14,7 @@ impl GlassRenderer { pub fn set_liquid(&mut self, liquid: LiquidParams) }
 ```
 ## Behaviour
 - Parameters are sanitized on entry. Presence moves by Spring1D towards its new value and is clamped to 0..=1 when packed, so an overshoot never leaves the range; it settles exactly on the target. All other values apply at once.
-- The first set_liquid after attach snaps presence, so a window attached with presence 0 never flashes.
+- set_liquid snaps presence as long as this renderer has not drawn a frame (has_rendered_once is false), so a window attached with presence 0 never flashes. After the first frame every change springs, also the first one.
 - Setting equal parameters does not mark the renderer dirty. While presence moves, is_animating is true; once settled it is false.
 - The frame passes `to_gpu(lenses.packed_mask(merge_slots))` to `with_liquid`.
 
