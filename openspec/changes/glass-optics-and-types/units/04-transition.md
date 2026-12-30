@@ -12,6 +12,7 @@ Consumes units 01 and 03.
 
 ## Behaviour (t = progress 0..1, in LookTransition::current)
 - Same pattern on both sides: scale, depth and angle interpolate linearly; the angle takes the shorter way round.
+- A side whose bounded depth is 0 counts as Smooth, unless both sides have the same pattern.
 - One side Smooth: the other side's pattern, scale and angle hold, its depth fades linearly over the whole transition.
 - Two different patterns: first half shows the old one with depth * (1 - 2t), second half the new one with depth * (2t - 1).
 - Retargeting in the middle starts from the current relief. The end state equals the target exactly.

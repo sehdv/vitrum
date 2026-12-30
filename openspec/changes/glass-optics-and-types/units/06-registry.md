@@ -2,7 +2,7 @@
 
 Goal: the registry offers the 13 new presets by name.
 Owns: src/preset_registry.rs, tests/selfcheck_preset_registry.rs
-Callers: none
+Callers: tests/m12_pbr_optics.rs and the doc example in src/lib.rs (the built-in count, 10 to 23, and the words around it that name ten presets)
 Worktree: C:\Users\vsehd\GitHub\vitrum-wt\feat-glass-optics
 Constraints: Rust edition 2024, no new dependency, clippy runs with -D warnings, every unsafe block has a SAFETY comment, public items have doc comments, non-finite input never reaches the GPU.
 Do not touch: any file not under Owns or Callers, committed selfcheck_ tests, files named by other units.

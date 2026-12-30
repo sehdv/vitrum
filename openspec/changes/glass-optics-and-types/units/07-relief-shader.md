@@ -17,7 +17,7 @@ Consumes units 02 and 03. cbuffer field `float4 surface` = pattern id, scale_px,
 - 3 CrossReeded: Reeded on both axes
 - 4 Prismatic: s.x = a two-sided ridge, sign(t) with a smooth step 0.06 wide at the ridge and valley
 - 5 Diamond: q turned 45 degrees, Prismatic on both axes
-- 6 Hammered: jittered cells (3x3 search), s = vector to the nearest cell point, concave, 0 at the point
+- 6 Hammered: jittered cells (3x3 search), s = q - nearest point, concave, 0 at the point
 - 7 Pebbled: as 6 but convex and falling to 0 at the cell border
 - 8 Seeded: flat, except about one cell in three holds a bubble of radius 0.10 to 0.28 cells; inside it s = offset / radius
 - 9 Rain: gradient of smooth value noise with y stretched 6 times
