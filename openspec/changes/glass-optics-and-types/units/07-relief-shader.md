@@ -2,7 +2,7 @@
 
 Goal: the main surface refracts and lights according to its relief pattern.
 Owns: src/hlsl_sources.rs, src/tests/selfcheck_relief.rs (new)
-Callers: src/glass_shader.rs (new last-before-lenses field `surface: [f32; 4]` filled from look.surface, size assert 912, the `#[cfg(test)] #[path]` module line)
+Callers: src/glass_shader.rs (new last-before-lenses field `surface: [f32; 4]` set to the flat value [0, 24, 0, 0] by build(), whose signature stays as it is; new `#[must_use] pub fn with_surface(mut self, surface: [f32; 4]) -> Self`; size assert 912; the `#[cfg(test)] #[path]` module line), src/renderer.rs (chain `.with_surface(self.options.look.surface.to_gpu())` after GlassConstants::build in render_frame)
 Worktree: C:\Users\vsehd\GitHub\vitrum-wt\feat-glass-optics
 Constraints: Rust edition 2024, no new dependency, clippy runs with -D warnings, every unsafe block has a SAFETY comment, public items have doc comments, non-finite input never reaches the GPU.
 Do not touch: any file not under Owns or Callers, committed selfcheck_ tests, files named by other units.

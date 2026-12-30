@@ -73,6 +73,7 @@ impl LookTransition {
             grain: lerp(self.from.grain, self.to.grain),
             tint_color,
             tone,
+            surface: self.to.surface,
         }
     }
 

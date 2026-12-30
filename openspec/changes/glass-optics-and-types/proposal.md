@@ -10,7 +10,7 @@ The rim of the glass bends an already blurred image by about 3 px at most, so fr
 - Samples past the window edge read the captured monitor instead of repeating the window's edge pixels.
 - A look can carry a surface relief: a pattern with scale, depth and angle.
 - 13 new presets: Fluted, Reeded, CrossReeded, Prismatic, Diamond, Hammered, Pebbled, Seeded, Rain, Antique, Opal, SeaGlass, Cobalt.
-- **BREAKING**: `LookParams` and `ResolvedLook` gain a `surface` field; `GlassPreset` gains variants; `GlassConstants` grows from 896 to 912 bytes.
+- **BREAKING**: `LookParams` gains a `surface` field; `GlassPreset` gains variants; `GlassConstants` grows from 896 to 912 bytes.
 - The README states the real lens limit (16) and component count.
 
 ## Capabilities

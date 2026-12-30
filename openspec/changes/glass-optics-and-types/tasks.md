@@ -7,7 +7,7 @@
 
 ## 2. Looks
 
-- [ ] 2.1 Relief field and 13 presets (units/03-look.md)
+- [x] 2.1 Relief field and 13 presets (units/03-look.md)
 
 ## 3. Users of a look
 

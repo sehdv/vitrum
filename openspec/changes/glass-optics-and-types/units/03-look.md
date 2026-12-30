@@ -11,7 +11,7 @@ Stop rule: if the spec is wrong or unclear, stop and report; do not guess.
 Consumes unit 01: SurfaceRelief, GlassPattern, SurfaceRelief::to_gpu().
 
 ## Interfaces (produces)
-- `LookParams.surface: SurfaceRelief` (existing 10 presets: SMOOTH); `ResolvedLook.surface: [f32; 4]` = surface.to_gpu()
+- `LookParams.surface: SurfaceRelief` (existing 10 presets: SMOOTH). ResolvedLook does not change: the renderer passes `look.surface.to_gpu()` to the shader constants itself (unit 07)
 - GlassPreset variants after WarmAmber: Fluted, Reeded, CrossReeded, Prismatic, Diamond, Hammered, Pebbled, Seeded, Rain, Antique, Opal, SeaGlass, Cobalt; `GlassPreset::ALL: [GlassPreset; 23]` in declaration order
 
 ## Values (frost, tint, refraction, dispersion, saturation, rim_light, grain | tint_color | tone | pattern, scale, depth, angle)
