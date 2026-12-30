@@ -1,5 +1,5 @@
 Goal: Read the brightness once more when drawing stops after an unread frame
-Owns: src/engine.rs, its inline tests
+Owns: src/engine.rs
 Worktree: C:\Users\vsehd\GitHub\vitrum-wt\fix-stale-backdrop
 Read first: openspec/changes/fix-stale-backdrop/proposal.md and specs/backdrop-freshness/spec.md.
 Do not touch: other production files, existing tests.

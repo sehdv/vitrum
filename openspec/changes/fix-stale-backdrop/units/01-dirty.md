@@ -1,5 +1,5 @@
 Goal: Keep the changed areas of frames that a newer frame replaces
-Owns: src/wgc.rs, its inline tests
+Owns: src/wgc.rs
 Worktree: C:\Users\vsehd\GitHub\vitrum-wt\fix-stale-backdrop
 Read first: openspec/changes/fix-stale-backdrop/proposal.md and specs/backdrop-freshness/spec.md.
 Do not touch: other production files, existing tests.
