@@ -20,7 +20,10 @@ use crate::look::{GlassPreset, LookParams};
 use crate::presenter::window_uv_rect;
 use crate::quality::{QualityTier, scaled_blur_dimensions};
 use crate::shape::{DropShadow, GlassShape};
-use crate::types::{CaptureConfig, CaptureError, CaptureMode, Hwnd, ScreenRect};
+use crate::types::{
+    CaptureConfig, CaptureError, CaptureMode, Hwnd, ScreenRect, TextureRegion,
+    crop_screen_rect_to_texture,
+};
 use crate::wgc::{CapturedFrame, MonitorCapture};
 
 /// Per-window glass configuration options.
@@ -206,22 +209,26 @@ impl GlassRenderer {
         self.gpu_timer.try_poll(self.capture.context())
     }
 
-    /// Reads back a tiny 4x4 (64-byte) sample from the deepest blur mip (or captured frame)
+    /// Reads back a tiny 4x4 (64-byte) sample from the deepest blur mip (or, without blur, from
+    /// the captured frame behind the window)
     /// for ultra-fast backdrop luminance and dominant-color estimation.
     pub fn sample_tiny_backdrop_bgra(&self) -> Option<Vec<u8>> {
-        let (tex, (w, h)) = if let Some((tex, dim)) = self.blur.smallest_mip() {
-            (tex, dim)
+        let (tex, region) = if let Some((tex, (width, height))) = self.blur.smallest_mip() {
+            let level = TextureRegion {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            };
+            (tex, centre_sample(level))
         } else {
             let frame = self.last_frame.as_ref()?;
-            (frame.texture(), (frame.width(), frame.height()))
-        };
-        let sw = w.clamp(1, 4);
-        let sh = h.clamp(1, 4);
-        let region = crate::types::TextureRegion {
-            x: (w.saturating_sub(sw)) / 2,
-            y: (h.saturating_sub(sh)) / 2,
-            width: sw,
-            height: sh,
+            let region = reading_region(
+                self.last_window_rect?,
+                frame.monitor_rect(),
+                (frame.width(), frame.height()),
+            )?;
+            (frame.texture(), region)
         };
         self.capture.readback_texture_region(tex, region).ok()
     }
@@ -354,6 +361,27 @@ impl GlassRenderer {
     }
 }
 
+/// The middle of `area`, at most 4x4 pixels.
+fn centre_sample(area: TextureRegion) -> TextureRegion {
+    let width = area.width.min(4);
+    let height = area.height.min(4);
+    TextureRegion {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    }
+}
+
+/// Where to read the brightness in a captured frame: the middle of the part behind the window.
+fn reading_region(
+    window: ScreenRect,
+    monitor: ScreenRect,
+    (width, height): (u32, u32),
+) -> Option<TextureRegion> {
+    crop_screen_rect_to_texture(window, monitor, width, height).map(centre_sample)
+}
+
 fn client_rect_to_screen_rect(
     origin_x: i32,
     origin_y: i32,
@@ -427,5 +455,187 @@ mod tests {
         assert_eq!(rect.bottom, 696);
         assert_eq!(rect.width(), 1280);
         assert_eq!(rect.height(), 720);
+    }
+
+    const fn region(x: u32, y: u32, width: u32, height: u32) -> TextureRegion {
+        TextureRegion {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn reading_region_is_the_middle_of_the_part_behind_the_window() {
+        let xywh = ScreenRect::from_xywh;
+        let mon = xywh(0, 0, 1920, 1080);
+        let left_mon = xywh(-1920, -100, 1920, 1080);
+        let full = (1920, 1080);
+        #[rustfmt::skip]
+        let cases = [
+            (xywh(0, 0, 100, 100), mon, full, region(48, 48, 4, 4)),
+            (xywh(1820, 0, 100, 100), mon, full, region(1868, 48, 4, 4)),
+            (xywh(0, 980, 100, 100), mon, full, region(48, 1028, 4, 4)),
+            (xywh(1820, 980, 100, 100), mon, full, region(1868, 1028, 4, 4)),
+            // Partly off each edge.
+            (xywh(-60, 500, 100, 100), mon, full, region(18, 548, 4, 4)),
+            (xywh(500, -60, 100, 100), mon, full, region(548, 18, 4, 4)),
+            (xywh(1880, 500, 100, 100), mon, full, region(1898, 548, 4, 4)),
+            (xywh(500, 1040, 100, 100), mon, full, region(548, 1058, 4, 4)),
+            (xywh(-1820, 0, 100, 100), left_mon, full, region(148, 148, 4, 4)),
+            // Smaller than the sample.
+            (xywh(10, 20, 1, 100), mon, full, region(10, 68, 1, 4)),
+            (xywh(10, 20, 100, 1), mon, full, region(58, 20, 4, 1)),
+            (xywh(10, 20, 3, 2), mon, full, region(10, 20, 3, 2)),
+            (xywh(10, 20, 4, 4), mon, full, region(10, 20, 4, 4)),
+            (xywh(-99, 500, 100, 100), mon, full, region(0, 548, 1, 4)),
+            // Window filling the monitor, or covering it.
+            (mon, mon, full, region(958, 538, 4, 4)),
+            (xywh(-50, -50, 2020, 1180), mon, full, region(958, 538, 4, 4)),
+            (xywh(0, 0, 1367, 769), xywh(0, 0, 1367, 769), (1367, 769), region(681, 382, 4, 4)),
+            (xywh(0, 0, 3, 2), xywh(0, 0, 3, 2), (3, 2), region(0, 0, 3, 2)),
+            // Frame size differs from the monitor: clamped, not scaled.
+            (mon, mon, (1280, 720), region(638, 358, 4, 4)),
+            (xywh(1200, 100, 200, 100), mon, (1280, 720), region(1238, 148, 4, 4)),
+            (xywh(100, 100, 200, 100), mon, (3840, 2160), region(198, 148, 4, 4)),
+        ];
+        for (win, monitor, frame, expected) in cases {
+            let got = reading_region(win, monitor, frame);
+            assert_eq!(got, Some(expected), "{win:?} {monitor:?} {frame:?}");
+            let part = crop_screen_rect_to_texture(win, monitor, frame.0, frame.1)
+                .expect("window overlaps the frame");
+            assert!(expected.x >= part.x && expected.y >= part.y);
+            assert!(expected.x + expected.width <= part.x + part.width);
+            assert!(expected.y + expected.height <= part.y + part.height);
+            assert!(expected.x + expected.width <= frame.0);
+            assert!(expected.y + expected.height <= frame.1);
+        }
+    }
+
+    /// One axis, counted pixel by pixel: start and length of the sample, if any pixel is covered.
+    fn counted_axis(origin: i32, frame: u32, start: i32, len: i32) -> Option<(u32, u32)> {
+        let covered: Vec<u32> = (0..frame)
+            .filter(|&i| {
+                let screen = i64::from(origin) + i64::from(i);
+                screen >= i64::from(start) && screen < i64::from(start) + i64::from(len)
+            })
+            .collect();
+        let size = covered.len().min(4);
+        let first = covered.get((covered.len() - size) / 2)?;
+        Some((*first, size as u32))
+    }
+
+    #[test]
+    fn selfcheck_reading_region_matches_pixel_counting_on_each_axis() {
+        let mut checked = 0;
+        for origin in [-9, 0, 5] {
+            for frame in [0, 1, 2, 3, 4, 5, 6, 9] {
+                for offset in -12..=12 {
+                    for len in 0..=14 {
+                        let start = origin + offset;
+                        let part = counted_axis(origin, frame, start, len);
+                        // The other axis is a fixed 6 pixel window in a 6 pixel frame.
+                        let wide = reading_region(
+                            ScreenRect::from_xywh(start, 0, len, 6),
+                            ScreenRect::from_xywh(origin, 0, 9, 6),
+                            (frame, 6),
+                        );
+                        let tall = reading_region(
+                            ScreenRect::from_xywh(0, start, 6, len),
+                            ScreenRect::from_xywh(0, origin, 6, 9),
+                            (6, frame),
+                        );
+                        let case = (origin, frame, start, len);
+                        assert_eq!(wide, part.map(|(x, w)| region(x, 1, w, 4)), "x {case:?}");
+                        assert_eq!(tall, part.map(|(y, h)| region(1, y, 4, h)), "y {case:?}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 3 * 8 * 25 * 15);
+    }
+
+    #[test]
+    fn selfcheck_reading_region_stays_inside_the_frame_for_extreme_rects() {
+        let edges = [
+            i32::MIN,
+            i32::MIN + 1,
+            -1920,
+            -1,
+            0,
+            1,
+            1920,
+            i32::MAX - 1,
+            i32::MAX,
+        ];
+        let frames = [0, 1, 4, 1920, u32::MAX];
+        let mut checked = 0;
+        for left in edges {
+            for right in edges {
+                for origin in edges {
+                    for frame in frames {
+                        let window = ScreenRect {
+                            left,
+                            top: left,
+                            right,
+                            bottom: right,
+                        };
+                        let monitor = ScreenRect::from_xywh(origin, origin, 1920, 1080);
+                        if let Some(got) = reading_region(window, monitor, (frame, frame)) {
+                            let case = (left, right, origin, frame);
+                            assert!((1..=4).contains(&got.width), "{case:?} {got:?}");
+                            assert!((1..=4).contains(&got.height), "{case:?} {got:?}");
+                            assert!(u64::from(got.x) + u64::from(got.width) <= u64::from(frame));
+                            assert!(u64::from(got.y) + u64::from(got.height) <= u64::from(frame));
+                            assert!(right > left, "{case:?} {got:?}");
+                        }
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 9 * 9 * 9 * 5);
+    }
+
+    #[test]
+    fn selfcheck_reading_region_keeps_the_old_block_for_a_mip_or_a_filled_monitor() {
+        let sides = || (1..=40).chain([135, 240, 1079, 1080, 1367, 1920, 3840]);
+        let mut checked = 0;
+        for w in sides() {
+            for h in sides() {
+                // The formula sample_tiny_backdrop_bgra used before this change.
+                let (sw, sh) = (w.clamp(1, 4), h.clamp(1, 4));
+                let old = region((w - sw) / 2, (h - sh) / 2, sw, sh);
+                assert_eq!(centre_sample(region(0, 0, w, h)), old, "mip {w}x{h}");
+                let mon = ScreenRect::from_xywh(-7, 11, w as i32, h as i32);
+                assert_eq!(reading_region(mon, mon, (w, h)), Some(old), "full {w}x{h}");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 47 * 47);
+    }
+
+    #[test]
+    fn reading_region_is_none_without_overlap() {
+        let xywh = ScreenRect::from_xywh;
+        let mon = xywh(0, 0, 1920, 1080);
+        let full = (1920, 1080);
+        let cases = [
+            (xywh(-100, 0, 100, 100), full),
+            (xywh(1920, 0, 100, 100), full),
+            (xywh(0, -100, 100, 100), full),
+            (xywh(0, 1080, 100, 100), full),
+            (xywh(-5000, -5000, 100, 100), full),
+            (xywh(10, 10, 0, 100), full),
+            (xywh(10, 10, 100, 0), full),
+            (mon, (0, 1080)),
+            (mon, (1920, 0)),
+            (xywh(1500, 100, 100, 100), (1280, 720)),
+        ];
+        for (win, frame) in cases {
+            assert_eq!(reading_region(win, mon, frame), None, "{win:?} {frame:?}");
+        }
     }
 }
