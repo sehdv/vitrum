@@ -2,6 +2,7 @@
 
 use crate::components::{InteractionState, PointerEvent, UiRect, finite_or};
 use crate::lens::LensSpec;
+use crate::press::PressDeform;
 use crate::spring::Spring1D;
 
 /// Interactive liquid-glass button emitting a dynamic refractive [`LensSpec`].
@@ -12,6 +13,7 @@ pub struct GlassButton {
     state: InteractionState,
     scale: Spring1D,
     rim_boost: Spring1D,
+    press: PressDeform,
 }
 
 impl GlassButton {
@@ -24,6 +26,7 @@ impl GlassButton {
             state: InteractionState::Idle,
             scale: Spring1D::new(1.0, 28.0),
             rim_boost: Spring1D::new(1.0, 24.0),
+            press: PressDeform::new(),
         }
     }
 
@@ -44,10 +47,14 @@ impl GlassButton {
                     (_, true) => InteractionState::Hovered,
                     (_, false) => InteractionState::Idle,
                 };
+                if self.state == InteractionState::Pressed {
+                    self.press_at(x, y);
+                }
             }
             PointerEvent::Down { x, y } => {
                 if self.bounds.hit_test(x, y, self.corner_radius) {
                     self.state = InteractionState::Pressed;
+                    self.press_at(x, y);
                 }
             }
             PointerEvent::Up { x, y } => {
@@ -60,9 +67,11 @@ impl GlassButton {
                 } else {
                     InteractionState::Idle
                 };
+                self.press.release();
             }
             PointerEvent::Leave => {
                 self.state = InteractionState::Idle;
+                self.press.release();
             }
         }
         self.sync_targets();
@@ -73,7 +82,8 @@ impl GlassButton {
     pub fn step(&mut self, dt_secs: f32) -> bool {
         let a = self.scale.step(dt_secs);
         let b = self.rim_boost.step(dt_secs);
-        a || b
+        let c = self.press.step(dt_secs);
+        a || b || c
     }
 
     /// Returns the current [`InteractionState`].
@@ -86,7 +96,7 @@ impl GlassButton {
     #[must_use]
     pub fn lens_spec(&self) -> LensSpec {
         let r = self.bounds.scaled_centered(self.scale.value);
-        LensSpec {
+        self.press.apply(LensSpec {
             x: r.x,
             y: r.y,
             width: r.width,
@@ -100,7 +110,17 @@ impl GlassButton {
             },
             rim_boost: self.rim_boost.value,
             tint_rgba: [0.0, 0.0, 0.0, 0.0],
-        }
+        })
+    }
+
+    /// Leans towards `(x, y)`, taken relative to the unscaled bounds.
+    fn press_at(&mut self, x: f32, y: f32) {
+        let [cx, cy] = self.bounds.center();
+        // Only reached after a hit inside, so the bounds are not empty.
+        self.press.press([
+            (x - cx) / (0.5 * self.bounds.width),
+            (y - cy) / (0.5 * self.bounds.height),
+        ]);
     }
 
     fn sync_targets(&mut self) {
