@@ -1,7 +1,62 @@
 //! Smooth critically-damped interpolation between [`LookParams`] presets.
 
+use crate::components::finite_or;
 use crate::look::{LookParams, ToneMode};
 use crate::spring::Spring1D;
+use crate::surface::{GlassPattern, SurfaceRelief};
+
+/// The relief with [`SurfaceRelief::to_gpu`]'s fallbacks and bounds, so it can be interpolated.
+fn bounded(r: SurfaceRelief) -> SurfaceRelief {
+    let depth = match r.pattern {
+        GlassPattern::Smooth => 0.0,
+        _ => finite_or(r.depth, 0.0).clamp(0.0, 1.0),
+    };
+    SurfaceRelief {
+        pattern: r.pattern,
+        scale_px: finite_or(r.scale_px, SurfaceRelief::SMOOTH.scale_px).clamp(4.0, 400.0),
+        depth,
+        angle_deg: finite_or(r.angle_deg, 0.0).rem_euclid(360.0),
+    }
+}
+
+/// Relief at progress `t`: one pattern glides, a flat side lets the other fade in or out over
+/// the whole way, and two patterns swap at depth 0 halfway.
+fn lerp_relief(from: SurfaceRelief, to: SurfaceRelief, t: f32) -> SurfaceRelief {
+    let (a, b) = (bounded(from), bounded(to));
+    let lerp = |x: f32, y: f32| x + (y - x) * t;
+    if a.pattern == b.pattern {
+        let mut turn = (b.angle_deg - a.angle_deg).rem_euclid(360.0);
+        if turn > 180.0 {
+            turn -= 360.0;
+        }
+        SurfaceRelief {
+            pattern: a.pattern,
+            scale_px: lerp(a.scale_px, b.scale_px),
+            depth: lerp(a.depth, b.depth),
+            angle_deg: a.angle_deg + turn * t,
+        }
+    } else if a.depth == 0.0 {
+        SurfaceRelief {
+            depth: b.depth * t,
+            ..b
+        }
+    } else if b.depth == 0.0 {
+        SurfaceRelief {
+            depth: a.depth * (1.0 - t),
+            ..a
+        }
+    } else if t < 0.5 {
+        SurfaceRelief {
+            depth: a.depth * (1.0 - 2.0 * t),
+            ..a
+        }
+    } else {
+        SurfaceRelief {
+            depth: b.depth * (2.0 * t - 1.0),
+            ..b
+        }
+    }
+}
 
 /// Smoothly interpolates between two [`LookParams`] configurations using a critically-damped spring.
 #[derive(Debug, Clone)]
@@ -73,7 +128,7 @@ impl LookTransition {
             grain: lerp(self.from.grain, self.to.grain),
             tint_color,
             tone,
-            surface: self.to.surface,
+            surface: lerp_relief(self.from.surface, self.to.surface, t),
         }
     }
 
