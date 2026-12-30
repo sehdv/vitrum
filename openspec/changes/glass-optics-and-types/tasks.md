@@ -22,3 +22,8 @@
 - [x] 4.2 Showcase takes a preset name (units/09-showcase.md)
 - [x] 4.3 Benchmark takes a preset name (units/10-bench.md)
 - [ ] 4.4 Frame time before and after, and screenshots of every preset
+
+## 5. Faults seen in the screenshots
+- [x] 5.1 Smooth creases for hammered and seeded (units/11)
+- [ ] 5.2 Anti-aliased relief (units/12)
+- [ ] 5.3 Dispersion on the relief (units/13)

@@ -6,3 +6,6 @@ time	what	why	evidence	result
 2026-12-30	Rim clarity scales the blur blend, not frost	the blend saturates at frost 0.35, so the Frosted preset stayed blurred at the rim	builder test spec, unit 02	spec changed
 2026-12-30	Relief reaches the shader through GlassConstants::with_surface, not ResolvedLook	a committed selfcheck_ test builds ResolvedLook field by field and is locked; this also breaks less public API	unit 03 hand-over, src/tests/selfcheck_rim_optics.rs:225	specs 03 and 07 changed
 2026-12-30	New tests build structs through constructors or ..base	full literals lock the set of fields	same	rule for every later unit
+2026-12-30T16:55Z	Fix creases, aliasing and missing dispersion in the shader before the Falsifier runs	Screenshots of all presets show torn hammered glass, dashed lines and no rainbow	artisan run on 434a249	units 11 to 13
+2026-12-30T16:55Z	Leave the numbers of cobalt, sea_glass, opal and diamond as they are	They are pinned by a committed selfcheck_ test	tests/selfcheck_look_surface.rs:86	open question for the owner
+2026-12-30T17:00Z	Hammered creases get a narrow taper of about 0.12 instead of 0.30	A wider taper fails a committed selfcheck_ test	src/tests/selfcheck_relief.rs:633, builder model	jump 1.94 to about 0.48; wider taper is an open question

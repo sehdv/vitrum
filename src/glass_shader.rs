@@ -199,6 +199,10 @@ mod selfcheck_rim_optics;
 mod selfcheck_relief;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_relief_creases.rs"]
+mod selfcheck_relief_creases;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::blur::BlurPyramid;
