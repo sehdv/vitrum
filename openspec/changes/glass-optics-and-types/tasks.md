@@ -18,7 +18,7 @@
 
 ## 4. Finish
 
-- [ ] 4.1 README facts and preset table (units/08-readme.md)
+- [x] 4.1 README facts and preset table (units/08-readme.md)
 - [x] 4.2 Showcase takes a preset name (units/09-showcase.md)
 - [x] 4.3 Benchmark takes a preset name (units/10-bench.md)
 - [ ] 4.4 Frame time before and after, and screenshots of every preset
