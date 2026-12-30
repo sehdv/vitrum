@@ -1,8 +1,8 @@
 # Unit 02: rim optics
 
 Goal: the rim shows a sharp, outward-refracted image while the interior keeps its frost.
-Owns: src/hlsl_sources.rs, src/selfcheck_rim_optics.rs (new)
-Callers: src/glass_shader.rs (only a `#[cfg(test)] #[path = "selfcheck_rim_optics.rs"] mod selfcheck_rim_optics;` line; its existing tests stay as they are)
+Owns: src/hlsl_sources.rs, src/tests/selfcheck_rim_optics.rs (new)
+Callers: src/glass_shader.rs (only a `#[cfg(test)] #[path = "tests/selfcheck_rim_optics.rs"] mod selfcheck_rim_optics;` line; its existing tests stay as they are)
 Worktree: C:\Users\vsehd\GitHub\vitrum-wt\feat-glass-optics
 Constraints: Rust edition 2024, no new dependency, clippy runs with -D warnings, every unsafe block has a SAFETY comment, public items have doc comments, non-finite input never reaches the GPU.
 Do not touch: any file not under Owns or Callers, committed selfcheck_ tests, files named by other units.

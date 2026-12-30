@@ -1,7 +1,7 @@
 # Unit 07: relief in the shader
 
 Goal: the main surface refracts and lights according to its relief pattern.
-Owns: src/hlsl_sources.rs, src/selfcheck_relief.rs (new)
+Owns: src/hlsl_sources.rs, src/tests/selfcheck_relief.rs (new)
 Callers: src/glass_shader.rs (new last-before-lenses field `surface: [f32; 4]` filled from look.surface, size assert 912, the `#[cfg(test)] #[path]` module line)
 Worktree: C:\Users\vsehd\GitHub\vitrum-wt\feat-glass-optics
 Constraints: Rust edition 2024, no new dependency, clippy runs with -D warnings, every unsafe block has a SAFETY comment, public items have doc comments, non-finite input never reaches the GPU.
