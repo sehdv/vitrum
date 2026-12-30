@@ -5,8 +5,8 @@
 - [ ] 1.4 Scroller for one axis (units/04)
 
 ## 2. Components
-- [ ] 2.1 Button leans towards the touch (units/05)
-- [ ] 2.2 Carousel swipe (units/06)
+- [x] 2.1 Button leans towards the touch (units/05)
+- [x] 2.2 Carousel swipe (units/06)
 
 ## 3. Documentation
 - [ ] 3.1 README (units/07)
