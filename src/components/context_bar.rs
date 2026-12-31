@@ -30,6 +30,18 @@ impl GlassContextBar {
         }
     }
 
+    /// Whether the bar is shown and takes input; false while it fades out.
+    #[must_use]
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    /// Number of action slots.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.action_count
+    }
+
     /// Shows the context bar centered above `selection` and clamped inside `viewport`.
     pub fn show_above(&mut self, selection: UiRect, bar_w: f32, bar_h: f32, viewport: UiRect) {
         let w = finite_or(bar_w, 200.0).max(48.0);
