@@ -313,7 +313,7 @@ impl LookParams {
                 grain: 0.01,
                 tint_color: None,
                 tone: ToneMode::Auto,
-                surface: SurfaceRelief::new(GlassPattern::Diamond, 32.0, 0.60, 0.0),
+                surface: SurfaceRelief::new(GlassPattern::Diamond, 32.0, 0.40, 0.0),
             },
             GlassPreset::Hammered => Self {
                 frost: 0.14,
@@ -389,7 +389,7 @@ impl LookParams {
             },
             GlassPreset::SeaGlass => Self {
                 frost: 0.66,
-                tint: 0.36,
+                tint: 0.50,
                 refraction: 0.34,
                 dispersion: 0.12,
                 saturation: 1.05,
@@ -401,13 +401,13 @@ impl LookParams {
             },
             GlassPreset::Cobalt => Self {
                 frost: 0.10,
-                tint: 0.42,
+                tint: 0.58,
                 refraction: 0.66,
                 dispersion: 0.34,
                 saturation: 1.30,
                 rim_light: 0.66,
                 grain: 0.01,
-                tint_color: Some([0.04, 0.14, 0.56]),
+                tint_color: Some([0.02, 0.10, 0.52]),
                 tone: ToneMode::Dark,
                 surface: SurfaceRelief::SMOOTH,
             },

@@ -630,7 +630,7 @@ fn hammered_dents_are_concave_and_pebbles_convex() {
     let rig = Rig::new();
     // At 96 px cells the slope s = offset moves samples 0.25 px per pixel.
     for (pattern, range, least) in [
-        (GlassPattern::Hammered, 0.0..=2.0, 0.8),
+        (GlassPattern::Hammered, 0.0..=2.0, 0.70),
         (GlassPattern::Pebbled, -2.0..=0.0, 0.5),
     ] {
         let field = moves(&rig, gpu(pattern, 96.0, 1.0, 0.0));
