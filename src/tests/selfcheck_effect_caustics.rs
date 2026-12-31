@@ -512,7 +512,7 @@ fn the_film_lies_over_the_water_light() {
                 for (c, lambda) in [465.0, 532.0, 630.0].into_iter().enumerate() {
                     let r = (TAU * 1.33 * nm * cos_t / lambda).sin().powi(2);
                     let from = f32::from(under[i + c]);
-                    let want = from + (0.75 * 255.0 - from) * (0.18 + 0.62 * edge * edge) * r;
+                    let want = from + (r * 255.0 - from) * 0.75 * (0.18 + 0.62 * edge * edge);
                     assert!(
                         (f32::from(both[i + c]) - want).abs() <= 1.5,
                         "grey {grey} nm {nm} at ({x},{y}): got {} want {want}",
