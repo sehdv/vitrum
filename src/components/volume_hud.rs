@@ -1,6 +1,7 @@
 //! Vertical macOS/iOS-style liquid-glass volume/brightness HUD pill with auto-fade.
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -62,6 +63,32 @@ impl GlassVolumeHud {
             }
             PointerEvent::Move { .. } => None,
         }
+    }
+
+    /// Steps the level: arrows by 0.02, Page keys by 0.1, Home and End to the ends.
+    /// Every level key reveals the HUD, also at an end. Returns `Some(new_level)` on change.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<f32> {
+        let next = match key {
+            KeyCode::Right | KeyCode::Up => self.level + 0.02,
+            KeyCode::Left | KeyCode::Down => self.level - 0.02,
+            KeyCode::PageUp => self.level + 0.1,
+            KeyCode::PageDown => self.level - 0.1,
+            KeyCode::Home => 0.0,
+            KeyCode::End => 1.0,
+            _ => return None,
+        };
+        // Summed steps miss the ends by rounding; snap within the pointer's tolerance.
+        let next = if next < 1e-4 {
+            0.0
+        } else if next > 1.0 - 1e-4 {
+            1.0
+        } else {
+            next
+        };
+        let changed = next != self.level;
+        // The same hold as after releasing the pointer.
+        self.set_level(next, 1.4);
+        changed.then_some(self.level)
     }
 
     /// Advances springs and auto-fade timer by `dt_secs`. Returns `true` while active.
