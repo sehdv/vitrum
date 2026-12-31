@@ -139,7 +139,8 @@ fn lens_and_presence_movements_jump_while_still() {
         hwnd,
         liquid: liquid_with_presence(0.3),
     };
-    let cases: [(&str, &dyn Fn(&mut Worker), &dyn Fn() -> EngineCmd); 4] = [
+    type Case<'a> = (&'a str, &'a dyn Fn(&mut Worker), &'a dyn Fn() -> EngineCmd);
+    let cases: [Case; 4] = [
         ("new lens", &|_| {}, &|| set(lens(10.0))),
         ("lens move", &|w| w.send(held()), &|| set(lens(60.0))),
         ("lens fade", &|w| w.send(held()), &|| set(None)),
