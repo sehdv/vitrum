@@ -482,6 +482,8 @@ fn inits_take_any_alignment() {
     }
 }
 
+type Resize = fn(u32) -> u32;
+
 #[test]
 fn every_wrong_call_gets_the_code_the_look_functions_give() {
     let mut live = null_mut();
@@ -491,7 +493,7 @@ fn every_wrong_call_gets_the_code_the_look_functions_give() {
     for engine in [null_mut(), live] {
         for hwnd in [null_mut(), NO_WINDOW, usize::MAX as *mut c_void] {
             // `None` is a null struct; else the size, as a change to today's.
-            let sizes: [Option<fn(u32) -> u32>; 13] = [
+            let sizes: [Option<Resize>; 13] = [
                 None,
                 Some(|_| 0),
                 Some(|_| 1),
