@@ -1,8 +1,8 @@
 //! Windows Graphics Capture (WGC) monitor capture with per-session window exclusion.
 
 use std::ffi::c_void;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use windows::Foundation::TypedEventHandler;
@@ -17,6 +17,7 @@ use windows::Win32::Graphics::Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Texture2D
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
 };
+use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
@@ -440,10 +441,28 @@ fn ensure_winrt_initialized() -> Result<(), CaptureError> {
     // `RPC_E_CHANGED_MODE` mean the apartment is already initialized.
     let hr = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
     match hr {
-        Ok(()) => Ok(()),
-        Err(err) if err.code() == windows::Win32::Foundation::RPC_E_CHANGED_MODE => Ok(()),
-        Err(err) => Err(CaptureError::win("RoInitialize", err)),
+        Ok(()) => {}
+        Err(err) if err.code() == windows::Win32::Foundation::RPC_E_CHANGED_MODE => {}
+        Err(err) => return Err(CaptureError::win("RoInitialize", err)),
     }
+    keep_mta_alive()
+}
+
+/// Takes one reference on the multithreaded apartment and never gives it back.
+///
+/// Without it, Windows takes the apartment down when its last thread ends and unloads what lives
+/// in it, while the `windows` crate still holds its cached factories: the next capture crashes.
+fn keep_mta_alive() -> Result<(), CaptureError> {
+    static KEPT: Mutex<bool> = Mutex::new(false);
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    if !*kept {
+        // SAFETY: No preconditions. The cookie is dropped on purpose, so the apartment lives
+        // until the process ends.
+        unsafe { CoIncrementMTAUsage() }
+            .map_err(|e| CaptureError::win("CoIncrementMTAUsage", e))?;
+        *kept = true;
+    }
+    Ok(())
 }
 
 fn query_monitor_rect(hmonitor: HMONITOR) -> Result<ScreenRect, CaptureError> {
