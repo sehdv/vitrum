@@ -125,6 +125,24 @@ impl GlassStepper {
         self.value
     }
 
+    /// Returns the lowest value in use.
+    #[must_use]
+    pub fn min(&self) -> i32 {
+        self.min
+    }
+
+    /// Returns the highest value in use.
+    #[must_use]
+    pub fn max(&self) -> i32 {
+        self.max
+    }
+
+    /// Returns the step in use, at least 1.
+    #[must_use]
+    pub fn step_by(&self) -> i32 {
+        self.step_by
+    }
+
     /// Returns a refractive [`LensSpec`] highlighting the pressed `-/+` half.
     #[must_use]
     pub fn active_lens(&self) -> Option<LensSpec> {
