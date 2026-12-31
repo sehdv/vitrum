@@ -127,6 +127,12 @@ impl GlassPopover {
         self.open
     }
 
+    /// Returns the number of rows.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.item_count
+    }
+
     /// Returns the hovered row index, if any.
     #[must_use]
     pub fn hovered(&self) -> Option<usize> {
