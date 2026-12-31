@@ -37,6 +37,7 @@
 //! assert!(pool.register_window(1, hwnd));
 //! ```
 
+mod backdrop;
 mod blur;
 mod capture_pool;
 mod color;
@@ -89,6 +90,7 @@ mod visibility;
 mod wgc;
 mod win_chrome;
 
+pub use backdrop::{BackdropArea, BackdropImage, cover_rect};
 pub use blur::{MAX_BLUR_LEVELS, compute_mip_dimensions};
 pub use capture_pool::{CapturePoolRegistry, SharedCaptureKey};
 pub use color::{Oklab, mix_srgb_oklab, oklab_to_srgb, srgb_to_oklab};
