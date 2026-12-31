@@ -22,12 +22,15 @@ use vitrum::components::switch::GlassSwitch;
 use vitrum::components::tabs::GlassSegmentedTabs;
 use vitrum::{
     AccessAction, AccessTree, AccessWindow, Accessible, FocusId, FocusManager, GlassEngine,
-    GlassOptions, Hwnd, KeyCode, Modifiers, PowerPolicy,
+    GlassOptions, Hwnd, KeyCode, LensSpec, Modifiers, PowerPolicy,
 };
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT,
-    SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CombineRgn, CreateCompatibleDC,
+    CreateFontW, CreateRectRgn, CreateSolidBrush, DEFAULT_CHARSET, DeleteDC, DeleteObject,
+    EndPaint, FillRect, GetTextExtentPoint32W, HFONT, InvalidateRect, OUT_DEFAULT_PRECIS,
+    PAINTSTRUCT, RGN_OR, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
+    TextOutW,
 };
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
@@ -83,6 +86,10 @@ thread_local! {
     /// What `WM_PAINT` draws.
     static LABELS: RefCell<Vec<Label>> = const { RefCell::new(Vec::new()) };
 }
+
+/// The client area.
+pub const WIDTH: i32 = 480;
+pub const HEIGHT: i32 = 420;
 
 /// The controls and the focus among them.
 pub struct App {
@@ -155,17 +162,31 @@ impl App {
                 tree.set(id, at, node);
             }
         }
-        let at = if self.search.is_expanded() {
-            SEARCH_OPEN_AT
-        } else {
-            SEARCH_AT
-        };
-        tree.set(SEARCH, at, self.search.access_node("Search"));
+        tree.set(SEARCH, self.search_at(), self.search.access_node("Search"));
         tree
     }
 
     pub fn focused(&self) -> Option<FocusId> {
         self.focus.focused()
+    }
+
+    fn search_at(&self) -> UiRect {
+        if self.search.is_expanded() {
+            SEARCH_OPEN_AT
+        } else {
+            SEARCH_AT
+        }
+    }
+
+    /// Keeps the focus ring around the pill, which changes its size.
+    fn place_search(&mut self) {
+        self.focus.register(SEARCH, self.search_at(), 8.0);
+    }
+
+    /// Moves the focus ring on by `dt` seconds and returns it.
+    pub fn ring_after(&mut self, dt: f32) -> Option<LensSpec> {
+        self.focus.step(dt);
+        self.focus.ring_lens()
     }
 
     /// Does what assistive technology asks, and prints it.
@@ -211,6 +232,7 @@ impl App {
             }
             _ => {}
         }
+        self.place_search();
     }
 
     fn set_volume(&mut self, value: f32) {
@@ -231,10 +253,13 @@ impl App {
             }
             // An open search field takes it first.
             KeyCode::Escape => {
-                return self.focused() == Some(SEARCH) && self.search.on_key(key);
+                let collapsed = self.focused() == Some(SEARCH) && self.search.on_key(key);
+                self.place_search();
+                return collapsed;
             }
             _ => self.press(key),
         }
+        self.place_search();
         true
     }
 
@@ -291,13 +316,13 @@ impl App {
             volume.dim = true;
         }
         let mut labels = vec![
-            label(24, 66, "Reset".into()),
+            label(24, 67, "Reset".into()),
             label(108, 92, format!("Sound: {sound}")),
             volume,
             label(60, 183, format!("[{show}] Show progress")),
             label(240, 289, "Size".into()),
             label(340, 370, "Section".into()),
-            label(320, 66, format!("Search: {search}")),
+            label(320, 67, format!("Search: {search}")),
         ];
         if self.show.is_checked() {
             // The bar is only ever set to the volume.
@@ -341,7 +366,7 @@ impl App {
         self.size.step(dt);
         self.section.step(dt);
         self.search.step(dt);
-        self.focus.step(dt);
+        let ring = self.ring_after(dt);
         let shown = self.show.is_checked();
         scene.clear();
         for lens in [
@@ -353,7 +378,7 @@ impl App {
             Some(self.size.lens_spec()),
             Some(self.section.active_lens()),
             Some(self.search.lens_spec()),
-            self.focus.ring_lens(),
+            ring,
         ]
         .into_iter()
         .flatten()
@@ -370,15 +395,92 @@ extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -
         unsafe { PostQuitMessage(0) };
         return LRESULT(0);
     }
-    if message == WM_PAINT {
-        paint(window);
-        return LRESULT(0);
-    }
     // SAFETY: forwards the arguments Windows gave this procedure.
     unsafe { DefWindowProcW(window, message, w, l) }
 }
 
-/// Paints the background and the labels, which the glass leaves uncovered.
+/// The child window with the labels, which lies above the glass.
+extern "system" fn label_procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match message {
+        WM_PAINT => {
+            paint(window);
+            LRESULT(0)
+        }
+        // The mouse passes to the window behind.
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        // SAFETY: forwards the arguments Windows gave this procedure.
+        _ => unsafe { DefWindowProcW(window, message, w, l) },
+    }
+}
+
+fn label_font() -> HFONT {
+    // SAFETY: a system font; the caller deletes it.
+    unsafe {
+        CreateFontW(
+            // shortcut: 14 pixels high at every DPI, like the fixed rectangles of the controls.
+            14,
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            0,
+            w!("Segoe UI"),
+        )
+    }
+}
+
+/// The rectangle each label covers, measured with the font it is drawn in.
+pub fn label_rects(labels: &[Label]) -> Vec<RECT> {
+    // SAFETY: a memory context and a font, both freed after the font is taken out again.
+    unsafe {
+        let hdc = CreateCompatibleDC(None);
+        let font = label_font();
+        let old = SelectObject(hdc, font.into());
+        let rects = labels
+            .iter()
+            .map(|label| {
+                let text: Vec<u16> = label.text.encode_utf16().collect();
+                let mut size = SIZE::default();
+                let _ = GetTextExtentPoint32W(hdc, &text, &mut size);
+                RECT {
+                    left: label.x,
+                    top: label.y,
+                    right: label.x + size.cx,
+                    bottom: label.y + size.cy,
+                }
+            })
+            .collect();
+        SelectObject(hdc, old);
+        let _ = DeleteObject(font.into());
+        let _ = DeleteDC(hdc);
+        rects
+    }
+}
+
+/// Cuts the child window to the labels and repaints it.
+fn show_labels(window: HWND, labels: Vec<Label>) {
+    // SAFETY: a window of this thread; Windows owns the region once it is set.
+    unsafe {
+        let region = CreateRectRgn(0, 0, 0, 0);
+        for r in label_rects(&labels) {
+            let part = CreateRectRgn(r.left, r.top, r.right, r.bottom);
+            CombineRgn(Some(region), Some(region), Some(part), RGN_OR);
+            let _ = DeleteObject(part.into());
+        }
+        LABELS.set(labels);
+        SetWindowRgn(window, Some(region), false);
+        let _ = InvalidateRect(Some(window), None, false);
+    }
+}
+
+/// Paints the background and the labels; the region hides all but the labels.
 fn paint(window: HWND) {
     let mut ps = PAINTSTRUCT::default();
     // SAFETY: the paint sequence of a `WM_PAINT`, with a brush deleted after use.
@@ -388,6 +490,8 @@ fn paint(window: HWND) {
         FillRect(hdc, &ps.rcPaint, brush);
         let _ = DeleteObject(brush.into());
         SetBkMode(hdc, TRANSPARENT);
+        let font = label_font();
+        let old = SelectObject(hdc, font.into());
         LABELS.with_borrow(|labels| {
             for label in labels {
                 let colour = if label.dim { 0x0080_8080 } else { 0x00F0_F0F0 };
@@ -396,6 +500,8 @@ fn paint(window: HWND) {
                 let _ = TextOutW(hdc, label.x, label.y, &text);
             }
         });
+        SelectObject(hdc, old);
+        let _ = DeleteObject(font.into());
         let _ = EndPaint(window, &ps);
     }
 }
@@ -451,15 +557,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         };
         RegisterClassW(&class);
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
         let mut outer = RECT {
-            right: 440,
-            bottom: 420,
+            right: WIDTH,
+            bottom: HEIGHT,
             ..Default::default()
         };
         AdjustWindowRectEx(&mut outer, style, false, Default::default())?;
         CreateWindowExW(
-            // With a redirection surface, for the labels under the glass.
+            // With a redirection surface, which the child window draws into.
             Default::default(),
             class.lpszClassName,
             w!("Vitrum settings"),
@@ -475,6 +581,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?
     };
     let hwnd = Hwnd(window.0 as isize);
+    // SAFETY: the class name and procedure live as long as the program.
+    let labels_window = unsafe {
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(label_procedure),
+            lpszClassName: w!("VitrumM13Labels"),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        CreateWindowExW(
+            Default::default(),
+            class.lpszClassName,
+            None,
+            WS_CHILD | WS_VISIBLE,
+            0,
+            0,
+            WIDTH,
+            HEIGHT,
+            Some(window),
+            None,
+            None,
+            None,
+        )?
+    };
 
     let (sender, actions) = channel();
     // Before the window is shown, as AccessKit requires.
@@ -523,9 +652,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.serve(&actions, &mut access);
         let labels = app.labels();
         if LABELS.with_borrow(|shown| *shown != labels) {
-            LABELS.set(labels);
-            // SAFETY: a window of this thread.
-            let _ = unsafe { InvalidateRect(Some(window), None, false) };
+            show_labels(labels_window, labels);
         }
         let now = Instant::now();
         app.draw((now - last).as_secs_f32(), &mut scene, &engine, hwnd);
