@@ -7,6 +7,8 @@ use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::dpi::window_scale_factor;
+use crate::glass_shader::GlassOutline;
 use crate::lens::LensSpec;
 use crate::liquid::LiquidParams;
 use crate::look::{GlassPreset, LookParams};
@@ -18,7 +20,7 @@ use crate::recovery::{RecoveryBackoff, detect_sleep_resume, is_recoverable_error
 use crate::renderer::{GlassOptions, GlassRenderer};
 use crate::system_prefs::{
     SystemGlassPrefs, effective_look_for_prefs, query_system_glass_prefs, query_window_rgb,
-    solid_backdrop_for_prefs,
+    query_window_text_rgb, solid_backdrop_for_prefs,
 };
 use crate::transition::LookTransition;
 use crate::types::{CaptureConfig, CaptureError, CaptureMode, Hwnd};
@@ -75,6 +77,7 @@ struct Looks {
     follow: bool,
     prefs: SystemGlassPrefs,
     window_rgb: [f32; 3],
+    text_rgb: [f32; 3],
 }
 
 impl Looks {
@@ -94,6 +97,16 @@ impl Looks {
             apply_vibrancy(wished, reading, self.vibrancy)
         };
         (look, solid)
+    }
+
+    /// The line along the edge of a pane on a window of this scale: two logical
+    /// pixels of the window text colour in high contrast, else none.
+    fn outline(&self, scale: f32) -> GlassOutline {
+        if self.follow && self.prefs.high_contrast {
+            GlassOutline::new(self.text_rgb, 2.0 * scale)
+        } else {
+            GlassOutline::default()
+        }
     }
 
     /// Following the settings while animations are off: only end states are shown.
@@ -137,6 +150,7 @@ impl GlassEngine {
             follow: true,
             prefs: query_system_glass_prefs(),
             window_rgb: query_window_rgb(),
+            text_rgb: query_window_text_rgb(),
         };
         let shared = Arc::new(RwLock::new(SharedSnapshot {
             prefs: looks.prefs,
@@ -408,6 +422,8 @@ fn run_worker(
                 snap.prefs = prefs;
             }
             refresh_looks(&mut windows, &mut looks, prefs, query_window_rgb());
+            // No look to send again: the outline is handed on before every frame.
+            looks.text_rgb = query_window_text_rgb();
         }
 
         let dt = last_step.elapsed().as_secs_f32();
@@ -516,6 +532,11 @@ fn run_worker(
             if win.renderer.is_none() {
                 metrics.record_skipped();
                 continue;
+            }
+            // Every time, so that a new renderer and a new scale, colour or setting
+            // all get it; an unchanged outline does nothing.
+            if let Some(renderer) = win.renderer.as_mut() {
+                renderer.set_outline(looks.outline(window_scale_factor(hwnd)));
             }
             active_mode = active_mode.or_else(|| win.renderer.as_ref().map(GlassRenderer::mode));
             let animating = win
@@ -862,6 +883,10 @@ fn publish_snapshot(
 #[cfg(test)]
 #[path = "tests/selfcheck_follow_prefs.rs"]
 mod selfcheck_follow_prefs;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_high_contrast.rs"]
+mod selfcheck_high_contrast;
 
 #[cfg(test)]
 #[path = "tests/engine_still.rs"]
@@ -1322,6 +1347,7 @@ mod tests {
             follow: true,
             prefs: SystemGlassPrefs::default(),
             window_rgb: WINDOW_RGB,
+            text_rgb: [1.0; 3],
         }
     }
 
