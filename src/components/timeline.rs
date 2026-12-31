@@ -1,5 +1,6 @@
 //! Interactive horizontal liquid-glass scrubber timeline with snap markers.
 
+use crate::KeyCode;
 use crate::components::{PointerEvent, UiRect, finite_or};
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
@@ -78,6 +79,34 @@ impl GlassTimeline {
             }
             PointerEvent::Move { .. } => None,
         }
+    }
+
+    /// Processes a key: arrows seek by 0.01, page keys by 0.1, `Home` and `End` jump to
+    /// the ends. Keys do not snap to markers. Returns `Scrubbed` when the progress changed.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<TimelineEvent> {
+        let next = match key {
+            KeyCode::Right | KeyCode::Up => self.progress + 0.01,
+            KeyCode::Left | KeyCode::Down => self.progress - 0.01,
+            KeyCode::PageUp => self.progress + 0.1,
+            KeyCode::PageDown => self.progress - 0.1,
+            KeyCode::Home => 0.0,
+            KeyCode::End => 1.0,
+            _ => return None,
+        };
+        // Summed steps miss the ends by rounding; snap within 1e-4, as the sliders do.
+        let next = if next < 1e-4 {
+            0.0
+        } else if next > 1.0 - 1e-4 {
+            1.0
+        } else {
+            next
+        };
+        if next == self.progress {
+            return None;
+        }
+        self.progress = next;
+        self.playhead.set_target(next);
+        Some(TimelineEvent::Scrubbed(next))
     }
 
     /// Advances the playhead spring by `dt_secs`. Returns `true` while sliding.
