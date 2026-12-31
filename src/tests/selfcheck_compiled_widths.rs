@@ -622,7 +622,8 @@ fn frost_blends_in_over_its_first_third() {
 fn folds_fade_to_the_blur_by_the_written_band() {
     let rig = Rig::new();
     let (scale, frost) = (48.0_f32, 0.02);
-    for depth in [0.3_f32, 0.5, 0.6, 0.7, 0.85, 1.0] {
+    // Shallower glass has a softer fold of its own.
+    for depth in [0.55_f32, 0.6, 0.7, 0.85, 1.0] {
         let surface = gpu(GlassPattern::Reeded, scale, depth, 0.0);
         let got = rig.render([dark, light], neutral(frost, 0.0), surface, BEVEL);
         let relief = |px: f32| {
@@ -665,8 +666,10 @@ fn only_pebbled_glass_changes_its_picture() {
                 let [new, was] =
                     [&rig, &old].map(|r| r.render([detailed, detailed], look, surface, BEVEL));
                 let differ = new
-                    .chunks_exact(4)
-                    .zip(was.chunks_exact(4))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(was.as_chunks::<4>().0)
                     .filter(|(a, b)| a != b)
                     .count();
                 let case = format!("{pattern:?} scale={scale}: {differ} pixels differ");

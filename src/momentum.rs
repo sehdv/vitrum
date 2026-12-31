@@ -333,7 +333,7 @@ mod tests {
                 assert_eq!(m.time_to(never), None, "{v0} {never}");
             }
             for elapsed in [0.0, 0.25, 0.5] {
-                let now = f64::from(elapsed) * m.stop;
+                let now = elapsed * m.stop;
                 m.step((now - m.elapsed) as f32);
                 for part in [0.6, 0.75, 0.95] {
                     let at = part * m.stop;

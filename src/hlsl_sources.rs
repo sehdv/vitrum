@@ -270,8 +270,8 @@ float2 cell_slope(float2 q, bool convex) {
         }
     }
     if (!convex) {
-        // A narrow band, so that most of each dent stays concave.
-        return nearest * smoothstep(0.0, 0.12, d2 - d1);
+        // Wide enough to soften the seams.
+        return nearest * taper(0.24, d2 - d1);
     }
     return -nearest * taper(0.25, d2 - d1);
 }

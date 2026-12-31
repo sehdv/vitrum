@@ -237,7 +237,7 @@ fn random_mixes_of_skipped_and_packed_lenses() {
         let mut bank = LensBank::new();
         let mut packed = 0u16;
         let mut used = [None; MAX_LENSES];
-        for s in 0..MAX_LENSES {
+        for (s, slot) in used.iter_mut().enumerate() {
             let pick = rng.below(kinds.len() as u64 + 3) as usize;
             let Some(&(width, height, opacity, shown)) = kinds.get(pick) else {
                 continue;
@@ -246,7 +246,7 @@ fn random_mixes_of_skipped_and_packed_lenses() {
             (lens.width, lens.height, lens.opacity) = (width, height, opacity);
             bank.set_snapped(s, Some(lens));
             packed |= u16::from(shown) << s;
-            used[s] = Some(pick);
+            *slot = Some(pick);
         }
         let count = bank.pack_gpu().1;
         assert_eq!(count, packed.count_ones(), "case {case}: {used:?}");
