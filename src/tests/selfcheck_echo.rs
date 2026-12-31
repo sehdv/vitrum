@@ -395,7 +395,7 @@ fn every_kind_of_glass_window_rests_and_follows_a_change() {
         ("one pixel wide", at, (100, 80, 1, 200), (WS_POPUP, bare)),
         (
             "off the left edge",
-            (0, 540),
+            (0, 40),
             (-60, 80, 160, 200),
             (WS_POPUP, bare),
         ),
