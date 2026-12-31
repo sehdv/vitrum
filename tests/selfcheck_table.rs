@@ -539,7 +539,7 @@ fn cost_does_not_grow_with_the_rows() {
 fn point_on(t: &GlassTable, i: usize) -> Option<f32> {
     let row = t.row_bounds(i);
     let (top, bottom) = (row.y.max(50.0), (row.y + row.height).min(150.0));
-    (bottom - top > 0.5).then(|| 0.5 * (top + bottom))
+    (bottom - top > 0.5).then_some(0.5 * (top + bottom))
 }
 
 #[derive(Default)]
@@ -778,9 +778,12 @@ fn the_lower_edge_is_outside_the_table() {
     }
 }
 
+/// A name, what happens between the presses, and whether the second one opens.
+type Between = (&'static str, fn(&mut GlassTable), bool);
+
 #[test]
 fn what_comes_between_two_presses_decides_whether_the_second_opens() {
-    let cases: [(&str, fn(&mut GlassTable), bool); 7] = [
+    let cases: [Between; 7] = [
         (
             "release and move",
             |t| {
