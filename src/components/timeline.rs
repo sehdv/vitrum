@@ -150,10 +150,15 @@ impl GlassTimeline {
     }
 
     fn x_to_t(&self, x: f32) -> Option<f32> {
-        if !x.is_finite() || self.bounds.width <= 0.0 {
+        let b = self.bounds;
+        // The fields are public, and the press hit rectangle sanitizes them away.
+        let finite = [x, b.x, b.y, b.width, b.height]
+            .iter()
+            .all(|v| v.is_finite());
+        if !finite || b.width <= 0.0 {
             return None;
         }
-        Some(((x - self.bounds.x) / self.bounds.width).clamp(0.0, 1.0))
+        Some(((x - b.x) / b.width).clamp(0.0, 1.0))
     }
 }
 
