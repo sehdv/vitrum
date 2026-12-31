@@ -16,4 +16,4 @@
 ## 3. Finish
 - [ ] 3.1 High-contrast outline (after the shader work is merged in)
 - [ ] 3.2 README
-- [ ] 3.3 A real window read by a UI Automation client
+- [x] 3.3 A real window read by a UI Automation client
