@@ -67,6 +67,12 @@ impl GlassTooltip {
         self.opacity.step(dt_secs)
     }
 
+    /// Returns whether the tooltip was last asked to show, not how far it has faded.
+    #[must_use]
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
     /// Returns the positioned tooltip rect.
     #[must_use]
     pub fn bounds(&self) -> UiRect {
