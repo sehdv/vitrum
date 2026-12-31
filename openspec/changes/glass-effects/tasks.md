@@ -3,7 +3,7 @@
 ## 1. Parts
 - [x] 1.1 Effect values and clock (units/01-values.md)
 - [x] 1.2 Shader buffer (units/02-buffer.md)
-- [ ] 1.3 Thin film in the shader (units/03-film.md)
+- [x] 1.3 Thin film in the shader (units/03-film.md)
 - [ ] 1.4 Water light in the shader (units/04-caustics.md)
 - [ ] 1.5 Moving grain in the shader (units/05-grain.md)
 

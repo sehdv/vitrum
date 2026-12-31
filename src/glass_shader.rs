@@ -267,6 +267,10 @@ mod selfcheck_relief_dispersion;
 mod selfcheck_effect_buffer;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_effect_film.rs"]
+mod selfcheck_effect_film;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::blur::BlurPyramid;

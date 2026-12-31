@@ -107,6 +107,11 @@ cbuffer GlassConstants : register(b0) {
     GpuLens lenses[MAX_LENSES];
 };
 
+cbuffer EffectConstants : register(b1) {
+    float4 effect_film;  // x = strength, y = thickness in nm, z = variation, w = phase
+    float4 effect_light; // x = caustics, y = scale_px, z = grain frame
+};
+
 Texture2D    sharp_tex : register(t0);
 Texture2D    blur_tex  : register(t1);
 SamplerState lin_smp   : register(s0);
@@ -548,6 +553,22 @@ float4 ps_glass(PsIn i) : SV_Target {
         col = beer_lambert_absorb(col, tint_rgb_and_time.xyz, tint_alpha, edge_t);
         col = apply_saturation(col, saturation);
         col = lerp(col, tint_rgb_and_time.xyz, tint_alpha);
+
+        // Thin film: R = sin^2(2 pi n d cos_t / lambda) over a slowly varying thickness d.
+        [branch]
+        if (effect_film.x > 0.0) {
+            float ph = effect_film.w;
+            // Waves of 110, 170 and 250 px; whole multiples of the phase close the loop.
+            float wave = (sin(dot(p, float2(0.053675, 0.019536)) + ph)
+                + sin(dot(p, float2(-0.028313, 0.023757)) - 2.0 * ph)
+                + sin(dot(p, float2(-0.004364, -0.024751)) + 3.0 * ph)) / 3.0;
+            float nm = effect_film.y * (1.0 + effect_film.z * wave);
+            float sin_t = 0.9 * edge_t / 1.33;
+            float3 r = sin(6.2831853 * 1.33 * nm * sqrt(1.0 - sin_t * sin_t)
+                / float3(630.0, 532.0, 465.0));
+            float a = effect_film.x * liquid.w * (0.18 + 0.62 * edge_t * edge_t);
+            col = lerp(col, float3(0.75, 0.75, 0.75), a * r * r);
+        }
 
         // Directional top-left warm key + subtle bottom-right cool bounce rim + Schlick Fresnel.
         float rim_band = smoothstep(-2.2, 0.0, d) * smoothstep(0.8, -0.4, d);
