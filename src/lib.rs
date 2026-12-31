@@ -54,6 +54,7 @@ mod engine;
 mod frame_bounds;
 mod glass_shader;
 mod gpu_timer;
+mod grid_reader;
 mod hdr;
 mod hit_region;
 mod hlsl_sources;
