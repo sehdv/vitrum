@@ -13,4 +13,4 @@
 - [x] 2.3 README section and an example (units/07-example.md)
 
 ## 3. Proof
-- [ ] 3.1 Real window: picture, wallpaper and app texture; no GPU work at rest; screenshot shows the window
+- [x] 3.1 Real window: picture, wallpaper and app texture; no GPU work at rest; screenshot shows the window
