@@ -22,11 +22,12 @@ use crate::glass_shader::{GlassConstants, GlassOutline, GlassPipeline};
 use crate::gpu_timer::GpuTimer;
 use crate::lens::{LensBank, LensSpec};
 use crate::liquid::{GpuLiquid, LiquidParams};
-use crate::look::{GlassPreset, LookParams};
+use crate::look::{GlassPreset, LookParams, ResolvedLook};
 use crate::presenter::window_uv_rect;
 use crate::quality::{QualityTier, scaled_blur_dimensions};
 use crate::shape::{DropShadow, GlassShape};
 use crate::spring::Spring1D;
+use crate::surface::SurfaceRelief;
 use crate::types::{
     CaptureConfig, CaptureError, CaptureMode, Hwnd, ScreenRect, compute_bgra_stats,
 };
@@ -155,6 +156,22 @@ impl SolidBackdrop {
         self.bgra()
             .and_then(|texel| compute_bgra_stats(&texel))
             .map_or(screen_luma, |stats| stats.mean_luma)
+    }
+
+    /// The options and look the shader gets. A solid pane is filled with its own
+    /// colour, with nothing over it that would shade or light the flat middle.
+    fn pane(&self, mut options: GlassOptions, screen_luma: f32) -> (GlassOptions, ResolvedLook) {
+        let mut look = options.look.resolve(self.luma(screen_luma));
+        if let Some(rgb) = self.rgb {
+            look.tint_rgb = rgb;
+            look.tint_alpha = 1.0;
+            // Applied before the tint, so it matters while presence is below 1.
+            look.saturation = 1.0;
+            look.grain = 0.0;
+            options.cursor_sheen = 0.0;
+            options.look.surface = SurfaceRelief::SMOOTH;
+        }
+        (options, look)
     }
 
     /// The solid texture's view, made on first use.
@@ -541,12 +558,9 @@ impl GlassRenderer {
         .ok_or(CaptureError::EmptyRegion)?;
 
         let screen_srv = self.srv_cache.get_or_create(&device, frame.texture())?;
-        let resolved_look = self
-            .options
-            .look
-            .resolve(self.solid.luma(self.backdrop_luma));
-        let blur_passes = self.options.quality.clamp_passes(resolved_look.blur_passes);
-        let blur_base = scaled_blur_dimensions(win_w, win_h, self.options.quality);
+        let (options, resolved_look) = self.solid.pane(self.options, self.backdrop_luma);
+        let blur_passes = options.quality.clamp_passes(resolved_look.blur_passes);
+        let blur_base = scaled_blur_dimensions(win_w, win_h, options.quality);
 
         self.gpu_timer.begin(&context);
         let (sharp_srv, blur_srv) = backdrop_views(
@@ -562,21 +576,21 @@ impl GlassRenderer {
             resolved_look.blur_offset,
         )?;
 
-        let resolved_shape = self.options.shape.resolve(win_w, win_h);
+        let resolved_shape = options.shape.resolve(win_w, win_h);
         let (gpu_lenses, lens_count) = self.lenses.pack_gpu();
         let constants = GlassConstants::build(
             self.dcomp.size(),
             uv_rect,
             resolved_shape,
-            self.options.shadow,
+            options.shadow,
             resolved_look,
             gpu_lenses,
             lens_count,
             self.cursor_px,
-            self.options.cursor_sheen,
+            options.cursor_sheen,
             self.started_at.elapsed().as_secs_f32(),
         )
-        .with_surface(self.options.look.surface.to_gpu())
+        .with_surface(options.look.surface.to_gpu())
         .with_liquid(self.liquid.gpu(&self.lenses));
 
         let rtv = self.dcomp.backbuffer_rtv()?;
@@ -666,6 +680,10 @@ mod selfcheck_finish_motion;
 #[cfg(test)]
 #[path = "tests/selfcheck_outline_renderer.rs"]
 mod selfcheck_outline_renderer;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_solid_fill.rs"]
+mod selfcheck_solid_fill;
 
 #[cfg(test)]
 mod tests {
