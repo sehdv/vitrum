@@ -3,7 +3,10 @@
 
 use std::sync::atomic::Ordering::SeqCst;
 
-use super::tests::{Lenses, PROBE, PROBED, STARVED, SWITCH, TestWindow, lock, settle, wait_until};
+use super::tests::{
+    Lenses, PROBE, PROBED, STARVED, SWITCH, TestWindow, handle, lock, renderer_with, settle,
+    wait_until,
+};
 use super::*;
 
 const PATIENT: Duration = Duration::from_secs(60);
@@ -29,7 +32,7 @@ impl Bench {
     }
 
     fn send(&mut self, cmd: EngineCmd) {
-        assert!(handle_cmd(
+        assert!(handle(
             cmd,
             &mut self.windows,
             &mut self.global_look,
@@ -173,7 +176,7 @@ fn a_new_renderer_holds_exactly_the_lenses_it_was_given_at_rest() {
 
     for (case, bank) in banks.iter().enumerate() {
         let mut renderer =
-            new_renderer(hwnd, GlassOptions::default(), bank).expect("attach a renderer");
+            renderer_with(hwnd, GlassOptions::default(), bank).expect("attach a renderer");
         assert!(!renderer.is_animating(), "bank {case} fades or moves");
         for (slot, want) in bank.iter().enumerate() {
             // Nothing to animate towards what is already there.
@@ -249,9 +252,9 @@ fn lenses_changed_while_no_renderer_can_be_made_are_all_in_the_one_that_comes() 
     engine.attach(other, GlassOptions::default());
     let mut want: Lenses = [None; MAX_LENSES];
     let mut others: Lenses = [None; MAX_LENSES];
-    for slot in 0..MAX_LENSES {
-        want[slot] = Some(odd_lens(0, slot as f32 * 6.0));
-        engine.set_lens(hwnd, slot, want[slot]);
+    for (slot, lens) in want.iter_mut().enumerate() {
+        *lens = Some(odd_lens(0, slot as f32 * 6.0));
+        engine.set_lens(hwnd, slot, *lens);
     }
     others[7] = Some(odd_lens(3, 44.0));
     engine.set_lens(other, 7, others[7]);

@@ -753,6 +753,27 @@ mod tests {
 
     pub(super) type Lenses = [Option<LensSpec>; MAX_LENSES];
 
+    /// One command to the worker, from tests that hold its state themselves.
+    pub(super) fn handle(
+        cmd: EngineCmd,
+        windows: &mut HashMap<Hwnd, ManagedWindow>,
+        global_look: &mut Option<LookParams>,
+        transition: &mut LookTransition,
+        vibrancy: &mut f32,
+        shared: &Arc<RwLock<SharedSnapshot>>,
+    ) -> bool {
+        handle_cmd(cmd, windows, global_look, transition, vibrancy, shared)
+    }
+
+    /// The renderer the worker makes for a window that keeps `lenses`.
+    pub(super) fn renderer_with(
+        hwnd: Hwnd,
+        options: GlassOptions,
+        lenses: &Lenses,
+    ) -> Result<GlassRenderer, CaptureError> {
+        new_renderer(hwnd, options, lenses)
+    }
+
     /// The window whose next drawn frame is probed, and the lenses it must hold.
     pub(super) static PROBE: std::sync::Mutex<Option<(isize, Lenses)>> =
         std::sync::Mutex::new(None);
