@@ -16,4 +16,4 @@
 - [x] 2.6 Pill input uses the text editing (units/11-pill-input.md)
 
 ## 3. Finish
-- [ ] 3.1 README and showcase
+- [x] 3.1 README (no showcase: the components draw no text, so an example adds nothing the tests do not show)
