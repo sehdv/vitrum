@@ -8,7 +8,7 @@ use std::sync::{Arc, Barrier, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use vitrum::{GlassEngine, GlassOptions, Hwnd, PowerPolicy, WindowStatus};
+use vitrum::{GlassEngine, GlassOptions, Hwnd, PowerPolicy, WindowStatus, WindowVisibility};
 use windows::Graphics::Capture::GraphicsCaptureSession;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
@@ -272,7 +272,17 @@ fn keeps_drawing_a_window_hidden_around_its_first_frame() {
                     let running = Instant::now();
                     while running.elapsed() < Duration::from_millis(300) {
                         let status = engine.status(window.id());
-                        assert_eq!(status, Some(WindowStatus::Running), "{case}");
+                        // A window of another program may cover ours on a shared desktop.
+                        assert!(
+                            matches!(
+                                status,
+                                Some(
+                                    WindowStatus::Running
+                                        | WindowStatus::Paused(WindowVisibility::Occluded)
+                                )
+                            ),
+                            "{case}: {status:?}"
+                        );
                         pump(Duration::from_millis(5));
                     }
                     cases += 1;
