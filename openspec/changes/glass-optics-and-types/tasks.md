@@ -27,3 +27,4 @@
 - [x] 5.1 Smooth creases for hammered and seeded (units/11)
 - [x] 5.2 Anti-aliased relief: dropped, see decisions.tsv (units/12)
 - [x] 5.3 Dispersion on the relief (units/13)
+- [ ] 5.4 Soft folds: no torn lines (units/15)
