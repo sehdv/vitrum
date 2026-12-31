@@ -207,6 +207,10 @@ mod selfcheck_relief_creases;
 mod selfcheck_relief_dispersion;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_soft_folds.rs"]
+mod selfcheck_soft_folds;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::blur::BlurPyramid;
