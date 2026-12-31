@@ -25,7 +25,7 @@
 - [x] 2.20 compare_slider (units/22)
 - [x] 2.21 contrast_slider (units/23)
 - [x] 2.22 color_swatch (units/24)
-- [ ] 2.23 radial_menu (units/25)
+- [x] 2.23 radial_menu (units/25)
 - [ ] 2.24 context_bar (units/26)
 - [ ] 2.25 split_pane (units/27)
 - [x] 2.26 tree_row (units/28)
