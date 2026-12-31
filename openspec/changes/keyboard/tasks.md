@@ -22,7 +22,7 @@
 - [x] 2.17 dock (units/19)
 - [x] 2.18 navbar (units/20)
 - [x] 2.19 sidebar (units/21)
-- [ ] 2.20 compare_slider (units/22)
+- [x] 2.20 compare_slider (units/22)
 - [ ] 2.21 contrast_slider (units/23)
 - [x] 2.22 color_swatch (units/24)
 - [ ] 2.23 radial_menu (units/25)
