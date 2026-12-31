@@ -9,7 +9,7 @@
 ## 2. Use
 - [x] 2.1a Still source (units/05-still-source.md)
 - [x] 2.1b Renderer over a still source (units/05b-renderer.md)
-- [ ] 2.2 Engine fallback picture (units/06-engine.md)
+- [x] 2.2 Engine fallback picture (units/06-engine.md)
 - [ ] 2.3 README section and a showcase switch
 
 ## 3. Proof

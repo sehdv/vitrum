@@ -4,7 +4,8 @@ Worktree: C:\Users\vsehd\GitHub\vitrum-wt\feat-backdrop-sources
 Read first: openspec/changes/backdrop-sources/design.md and specs/backdrop-sources/spec.md.
 Do not touch: committed selfcheck_ tests, other production files. In src/lib.rs add only your own lines; other builders do the same.
 Stop rule: report a wrong or unclear spec instead of guessing.
-Needs: unit 05. Before it starts the lead merges the branches that also change src/engine.rs.
+Needs: unit 05b (GlassRenderer::attach_image), which is in. src/engine.rs must stay below 1500 lines (1339 now), so put tests in their own files (tests in src/tests/ with a #[path] mod line are fine too).
+Check as well that the brightness reading (sample_tiny_backdrop_bgra, src/engine.rs) copes with a sample larger than 64 bytes, which a shrunk picture without blur gives.
 
 ## Interfaces
 Produces on GlassEngine: `set_fallback_image(&self, image: Option<BackdropImage>)`, `attach_image(&self, hwnd: Hwnd, image: BackdropImage, area: BackdropArea, options: GlassOptions)`.

@@ -7,6 +7,7 @@ use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::backdrop::{BackdropArea, BackdropImage};
 use crate::lens::LensSpec;
 use crate::liquid::LiquidParams;
 use crate::look::{GlassPreset, LookParams};
@@ -25,11 +26,20 @@ use crate::types::{CaptureConfig, CaptureError, CaptureMode, Hwnd};
 use crate::vibrancy::apply_vibrancy;
 use crate::visibility::inspect_window_visibility;
 
+/// A picture and where it lies: what a window shows in place of the screen.
+type Picture = (BackdropImage, BackdropArea);
+
 enum EngineCmd {
     Attach {
         hwnd: Hwnd,
         options: GlassOptions,
     },
+    AttachImage {
+        hwnd: Hwnd,
+        picture: Picture,
+        options: GlassOptions,
+    },
+    SetFallbackImage(Option<BackdropImage>),
     Detach(Hwnd),
     SetGlobalLook(LookParams),
     TransitionGlobalLook(LookParams),
@@ -66,6 +76,8 @@ struct SharedSnapshot {
     statuses: HashMap<Hwnd, WindowStatus>,
     readings: HashMap<Hwnd, BackdropReading>,
     prefs: SystemGlassPrefs,
+    /// Shown on a window that cannot be captured. Set and read by the worker.
+    fallback: Option<BackdropImage>,
 }
 
 /// What turns a wished look into the look of a renderer.
@@ -159,6 +171,32 @@ impl GlassEngine {
     /// Attaches live liquid/frosted glass behind `hwnd`.
     pub fn attach(&self, hwnd: Hwnd, options: GlassOptions) {
         let _ = self.tx.send(EngineCmd::Attach { hwnd, options });
+    }
+
+    /// Attaches glass to `hwnd` over a picture instead of the screen; nothing is
+    /// captured. The window keeps the picture until it is attached again or
+    /// detached.
+    pub fn attach_image(
+        &self,
+        hwnd: Hwnd,
+        image: BackdropImage,
+        area: BackdropArea,
+        options: GlassOptions,
+    ) {
+        let _ = self.tx.send(EngineCmd::AttachImage {
+            hwnd,
+            picture: (image, area),
+            options,
+        });
+    }
+
+    /// Sets the picture shown, covering the window, when a window cannot be
+    /// captured for good; `None` removes it. A window already on a picture keeps
+    /// it. A window whose status is [`WindowStatus::Fallback`] gets a picture set
+    /// later only when attached again; one still being retried (hidden when
+    /// attached, or lost later) gets it at its next retry.
+    pub fn set_fallback_image(&self, image: Option<BackdropImage>) {
+        let _ = self.tx.send(EngineCmd::SetFallbackImage(image));
     }
 
     /// Detaches glass from `hwnd` and releases its DirectComposition lower target.
@@ -272,6 +310,8 @@ struct ManagedWindow {
     renderer: Option<GlassRenderer>,
     options: GlassOptions,
     liquid: LiquidParams,
+    /// The picture every renderer of this window is built over; `None`: the screen.
+    source: Option<Picture>,
     tracker: BackdropTracker,
     monitor: MonitorTracker,
     recovery: RecoveryBackoff,
@@ -458,7 +498,14 @@ fn run_worker(
             {
                 // Drop the existing DirectComposition lower target before re-attaching.
                 win.renderer = None;
-                match attach_renderer(hwnd, win.options, win.liquid, &looks) {
+                match attach_renderer(
+                    hwnd,
+                    win.options,
+                    win.liquid,
+                    &looks,
+                    &mut win.source,
+                    fallback_image(&shared),
+                ) {
                     Ok(reattached) => {
                         win.renderer = Some(reattached);
                         win.last_pacing = None;
@@ -479,7 +526,14 @@ fn run_worker(
                 }
                 // Drop any previous renderer so its DirectComposition target is freed first.
                 win.renderer = None;
-                match attach_renderer(hwnd, win.options, win.liquid, &looks) {
+                match attach_renderer(
+                    hwnd,
+                    win.options,
+                    win.liquid,
+                    &looks,
+                    &mut win.source,
+                    fallback_image(&shared),
+                ) {
                     Ok(reattached) => {
                         win.renderer = Some(reattached);
                         win.recovery.reset();
@@ -558,7 +612,7 @@ fn run_worker(
                     win.frame_counter = win.frame_counter.saturating_add(1);
                     active_mode = win.renderer.as_ref().map(GlassRenderer::mode);
 
-                    // Sample 64-byte backdrop luma on first frame and every 8th frame thereafter.
+                    // Sample backdrop luma on first frame and every 8th frame thereafter.
                     if (win.frame_counter == 1 || win.frame_counter.is_multiple_of(8))
                         && let Some(sample) = win
                             .renderer
@@ -615,16 +669,58 @@ fn creation_look(options: GlassOptions, looks: &Looks) -> (GlassOptions, Option<
     (GlassOptions { look, ..options }, solid)
 }
 
+fn fallback_image(shared: &RwLock<SharedSnapshot>) -> Option<BackdropImage> {
+    shared.read().ok().and_then(|s| s.fallback.clone())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to make every capture on its thread fail.
+    static CAPTURE_FAILS: std::cell::Cell<Option<fn() -> CaptureError>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn attach_capture(hwnd: Hwnd, options: GlassOptions) -> Result<GlassRenderer, CaptureError> {
+    #[cfg(test)]
+    if let Some(failure) = CAPTURE_FAILS.get() {
+        return Err(failure());
+    }
+    GlassRenderer::attach(hwnd, CaptureConfig::default(), options)
+}
+
 /// The one way to build a window's renderer, so that none starts without its liquid values
-/// or its adapted look.
+/// or its adapted look. Over `source` if the window has one, else over the screen.
+/// When that fails for good, `fallback` becomes the window's source.
 fn attach_renderer(
     hwnd: Hwnd,
     options: GlassOptions,
     liquid: LiquidParams,
     looks: &Looks,
+    source: &mut Option<Picture>,
+    fallback: Option<BackdropImage>,
 ) -> Result<GlassRenderer, CaptureError> {
     let (options, solid) = creation_look(options, looks);
-    let mut renderer = GlassRenderer::attach(hwnd, CaptureConfig::default(), options)?;
+    let over = |(image, area): &Picture| GlassRenderer::attach_image(hwnd, image, *area, options);
+    let mut renderer = match source {
+        Some(picture) => over(picture)?,
+        None => match attach_capture(hwnd, options) {
+            Ok(renderer) => renderer,
+            Err(err) => {
+                let Some(image) = fallback.filter(|_| {
+                    !is_recoverable_error(&err)
+                        && inspect_window_visibility(hwnd)
+                            != crate::visibility::WindowVisibility::Destroyed
+                }) else {
+                    return Err(err);
+                };
+                log::warn!("vitrum cannot capture {hwnd:?}, showing the fallback: {err}");
+                let picture = (image, BackdropArea::Window);
+                let renderer = over(&picture)?;
+                *source = Some(picture);
+                renderer
+            }
+        },
+    };
     renderer.set_solid_backdrop(solid);
     renderer.set_liquid(liquid);
     Ok(renderer)
@@ -638,7 +734,24 @@ fn handle_cmd(
     looks: &mut Looks,
     shared: &Arc<RwLock<SharedSnapshot>>,
 ) -> bool {
+    // An attach over a picture differs only in the source the window starts with.
+    let (cmd, mut source) = match cmd {
+        EngineCmd::AttachImage {
+            hwnd,
+            picture,
+            options,
+        } => (EngineCmd::Attach { hwnd, options }, Some(picture)),
+        cmd => (cmd, None),
+    };
     match cmd {
+        // Turned into `Attach` above.
+        EngineCmd::AttachImage { .. } => true,
+        EngineCmd::SetFallbackImage(image) => {
+            if let Ok(mut snap) = shared.write() {
+                snap.fallback = image;
+            }
+            true
+        }
         EngineCmd::Attach { hwnd, mut options } => {
             // Drop any existing GlassRenderer (and its DirectComposition lower target) first.
             let liquid = windows
@@ -657,6 +770,7 @@ fn handle_cmd(
                         renderer: None,
                         options,
                         liquid,
+                        source,
                         tracker: BackdropTracker::default(),
                         monitor: MonitorTracker::new(query_window_monitor(hwnd)),
                         recovery: RecoveryBackoff::default(),
@@ -672,7 +786,8 @@ fn handle_cmd(
                 );
                 return true;
             }
-            match attach_renderer(hwnd, options, liquid, looks) {
+            let fallback = fallback_image(shared);
+            match attach_renderer(hwnd, options, liquid, looks, &mut source, fallback) {
                 Ok(renderer) => {
                     windows.insert(
                         hwnd,
@@ -680,6 +795,7 @@ fn handle_cmd(
                             renderer: Some(renderer),
                             options,
                             liquid,
+                            source,
                             tracker: BackdropTracker::default(),
                             monitor: MonitorTracker::new(query_window_monitor(hwnd)),
                             recovery: RecoveryBackoff::default(),
@@ -708,6 +824,7 @@ fn handle_cmd(
                                 renderer: None,
                                 options,
                                 liquid,
+                                source,
                                 tracker: BackdropTracker::default(),
                                 monitor: MonitorTracker::new(query_window_monitor(hwnd)),
                                 recovery,
@@ -870,6 +987,14 @@ mod still;
 #[cfg(test)]
 #[path = "tests/selfcheck_still.rs"]
 mod selfcheck_still;
+
+#[cfg(test)]
+#[path = "tests/fallback_image.rs"]
+mod fallback_image_tests;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_fallback_image.rs"]
+mod selfcheck_fallback_image;
 
 #[cfg(test)]
 mod tests {
@@ -1226,9 +1351,14 @@ mod tests {
         let win = LiquidWindow::new(true);
         for presence in [0.3, 0.0, 1.0] {
             let liquid = liquid_with_presence(presence);
-            let Ok(mut renderer) =
-                attach_renderer(win.hwnd(), GlassOptions::default(), liquid, &settings())
-            else {
+            let Ok(mut renderer) = attach_renderer(
+                win.hwnd(),
+                GlassOptions::default(),
+                liquid,
+                &settings(),
+                &mut None,
+                None,
+            ) else {
                 eprintln!("SKIP presence={presence}: capture unavailable");
                 return;
             };
