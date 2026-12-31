@@ -70,6 +70,7 @@ mod preset_registry;
 mod quality;
 mod recovery;
 mod renderer;
+mod same_pixels;
 mod shader;
 mod shape;
 mod snapshot;

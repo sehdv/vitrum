@@ -86,7 +86,8 @@ jobs:
               cargo test --lib gpu_timer:: &&
               cargo test --lib luma:: &&
               cargo test --lib vibrancy:: &&
-              cargo test --lib contrast::
+              cargo test --lib contrast:: &&
+              cargo test --lib same_pixels::
           - suite: capture-and-present
             cmd: >-
               cargo test --lib wgc:: &&
