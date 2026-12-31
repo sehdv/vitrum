@@ -10,7 +10,7 @@
 - [x] 2.1a Still source (units/05-still-source.md)
 - [x] 2.1b Renderer over a still source (units/05b-renderer.md)
 - [x] 2.2 Engine fallback picture (units/06-engine.md)
-- [ ] 2.3 README section and a showcase switch
+- [x] 2.3 README section and an example (units/07-example.md)
 
 ## 3. Proof
 - [ ] 3.1 Real window: picture, wallpaper and app texture; no GPU work at rest; screenshot shows the window
