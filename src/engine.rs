@@ -190,8 +190,70 @@ struct ManagedWindow {
     status: WindowStatus,
     last_render: Instant,
     frame_counter: u64,
+    sampling: SampleRule,
     last_pacing: Option<Duration>,
     was_rendered: bool,
+}
+
+/// Time without a drawn frame after which drawing counts as stopped.
+const QUIET_GAP: Duration = Duration::from_millis(100);
+
+/// When to read the brightness behind a window.
+#[derive(Default)]
+struct SampleRule {
+    unread: bool,
+}
+
+impl SampleRule {
+    /// A frame was drawn. Returns `true` on the first and every 8th frame.
+    fn drawn(&mut self, frame: u64) -> bool {
+        self.unread = true;
+        frame == 1 || frame.is_multiple_of(8)
+    }
+
+    /// Nothing was drawn. Returns `true` once after drawing stops with an unread frame.
+    fn idle(&mut self, since_render: Duration) -> bool {
+        since_render >= QUIET_GAP && std::mem::take(&mut self.unread)
+    }
+
+    /// A reading succeeded.
+    fn read(&mut self) {
+        self.unread = false;
+    }
+}
+
+/// The tinted look to give the renderer after a reading, if any.
+fn vibrant_look(
+    look: LookParams,
+    previous: BackdropReading,
+    reading: BackdropReading,
+    strength: f32,
+) -> Option<LookParams> {
+    // A NaN field never equals itself, so `set_look` would redraw for the same reading, forever.
+    #[allow(clippy::eq_op)]
+    let comparable = look == look;
+    (strength > 0.001 && (comparable || reading != previous))
+        .then(|| apply_vibrancy(look, reading, strength))
+}
+
+/// Reads the 64-byte backdrop sample and applies it to the tracker and the renderer.
+fn sample_backdrop(win: &mut ManagedWindow, vibrancy_strength: f32) {
+    let Some(sample) = win
+        .renderer
+        .as_ref()
+        .and_then(GlassRenderer::sample_tiny_backdrop_bgra)
+    else {
+        return;
+    };
+    win.sampling.read();
+    let previous = win.tracker.reading();
+    let reading = win.tracker.ingest_bgra(&sample);
+    if let Some(renderer) = win.renderer.as_mut() {
+        renderer.set_backdrop_luma(reading.luma);
+        if let Some(look) = vibrant_look(win.options.look, previous, reading, vibrancy_strength) {
+            renderer.set_look(look);
+        }
+    }
 }
 
 fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, policy: PowerPolicy) {
@@ -403,30 +465,17 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                     win.frame_counter = win.frame_counter.saturating_add(1);
                     active_mode = win.renderer.as_ref().map(GlassRenderer::mode);
 
-                    // Sample 64-byte backdrop luma on first frame and every 8th frame thereafter.
-                    if (win.frame_counter == 1 || win.frame_counter.is_multiple_of(8))
-                        && let Some(sample) = win
-                            .renderer
-                            .as_ref()
-                            .and_then(GlassRenderer::sample_tiny_backdrop_bgra)
-                    {
-                        let reading = win.tracker.ingest_bgra(&sample);
-                        if let Some(renderer) = win.renderer.as_mut() {
-                            renderer.set_backdrop_luma(reading.luma);
-                        }
-                        if vibrancy_strength > 0.001 {
-                            let effective =
-                                apply_vibrancy(win.options.look, reading, vibrancy_strength);
-                            if let Some(renderer) = win.renderer.as_mut() {
-                                renderer.set_look(effective);
-                            }
-                        }
+                    if win.sampling.drawn(win.frame_counter) {
+                        sample_backdrop(win, vibrancy_strength);
                     }
                 }
                 Ok(false) => {
                     win.status = WindowStatus::Running;
                     active_mode = win.renderer.as_ref().map(GlassRenderer::mode);
                     metrics.record_skipped();
+                    if win.sampling.idle(win.last_render.elapsed()) {
+                        sample_backdrop(win, vibrancy_strength);
+                    }
                 }
                 Err(err) => {
                     log::warn!("vitrum render_frame error for {hwnd:?}: {err}");
@@ -484,6 +533,7 @@ fn handle_cmd(
                         status: WindowStatus::Paused(vis),
                         last_render: Instant::now() - Duration::from_secs(1),
                         frame_counter: 0,
+                        sampling: SampleRule::default(),
                         last_pacing: None,
                         was_rendered: false,
                     },
@@ -504,6 +554,7 @@ fn handle_cmd(
                             status: WindowStatus::Running,
                             last_render: Instant::now() - Duration::from_secs(1),
                             frame_counter: 0,
+                            sampling: SampleRule::default(),
                             last_pacing: None,
                             was_rendered: true,
                         },
@@ -529,6 +580,7 @@ fn handle_cmd(
                                 status: WindowStatus::Recovering,
                                 last_render: Instant::now() - Duration::from_secs(1),
                                 frame_counter: 0,
+                                sampling: SampleRule::default(),
                                 last_pacing: None,
                                 was_rendered: false,
                             },
@@ -665,6 +717,10 @@ fn publish_snapshot(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "selfcheck_last_reading.rs"]
+mod selfcheck_last_reading;
 
 #[cfg(test)]
 mod tests {
@@ -902,6 +958,142 @@ mod tests {
             managed.status,
             WindowStatus::Paused(crate::visibility::WindowVisibility::Hidden)
         );
+    }
+
+    #[test]
+    fn last_drawn_frame_is_read_exactly_once() {
+        for drawn in 1..=20_u64 {
+            let mut rule = SampleRule::default();
+            assert!(!rule.idle(QUIET_GAP), "nothing drawn yet");
+            let mut last_read = false;
+            for frame in 1..=drawn {
+                last_read = rule.drawn(frame);
+                if last_read {
+                    rule.read();
+                }
+            }
+            let idle = (0..10).filter(|_| rule.idle(QUIET_GAP)).count();
+            assert_eq!(usize::from(last_read) + idle, 1, "after {drawn} frames");
+            rule.drawn(drawn + 1);
+            assert!(rule.idle(QUIET_GAP), "a later frame is unread again");
+        }
+    }
+
+    #[test]
+    fn idle_read_waits_for_the_quiet_gap() {
+        for (ms, read) in [
+            (0, false),
+            (42, false),
+            (99, false),
+            (100, true),
+            (5000, true),
+        ] {
+            let mut rule = SampleRule::default();
+            rule.drawn(2);
+            assert_eq!(rule.idle(Duration::from_millis(ms)), read, "{ms} ms");
+            // Too early keeps the frame unread; a read attempt uses it up.
+            assert_eq!(rule.idle(QUIET_GAP), !read, "{ms} ms");
+        }
+    }
+
+    #[test]
+    fn continuous_drawing_keeps_the_cadence() {
+        // Frame spacing and idle ticks between two frames: 60 fps, and 24 fps with 30 Hz ticks.
+        for (frame_ms, ticks) in [(16, 0), (42, 1), (99, 8)] {
+            let mut rule = SampleRule::default();
+            let mut read_on = Vec::new();
+            for frame in 1..=40_u64 {
+                if rule.drawn(frame) {
+                    rule.read();
+                    read_on.push(frame);
+                }
+                for tick in 1..=ticks {
+                    let since = Duration::from_millis(frame_ms * tick / ticks);
+                    assert!(!rule.idle(since), "frame {frame}");
+                }
+            }
+            assert_eq!(read_on, [1, 8, 16, 24, 32, 40], "{frame_ms} ms");
+        }
+    }
+
+    #[test]
+    fn failed_read_is_retried_at_most_once_per_drawn_frame() {
+        for frame in [1, 2, 8, 9] {
+            let mut rule = SampleRule::default();
+            // `read` is never called: every attempt fails.
+            rule.drawn(frame);
+            let retries = (0..10).filter(|_| rule.idle(QUIET_GAP)).count();
+            assert_eq!(retries, 1, "frame {frame}");
+        }
+    }
+
+    /// Draws one frame after a backdrop change, then runs rule, tracker and vibrancy until no
+    /// further frame is drawn. Returns the number of samples and the final reading.
+    fn settle(
+        from: u8,
+        to: u8,
+        look: LookParams,
+        vibrancy: f32,
+        cap: usize,
+    ) -> (usize, BackdropReading) {
+        let mut tracker = BackdropTracker::default();
+        let first = tracker.ingest_bgra(&[from, from, from, 255]);
+        let mut luma = first.luma;
+        let mut effective = apply_vibrancy(look, first, vibrancy);
+        let mut rule = SampleRule::default();
+        let (mut frame, mut samples, mut dirty) = (1, 0, true);
+        while dirty && samples < cap {
+            frame += 1;
+            let mut due = rule.drawn(frame);
+            if !due {
+                due = rule.idle(QUIET_GAP);
+            }
+            assert!(due, "a drawn frame is read by cadence or on idle");
+            rule.read();
+            samples += 1;
+            let reading = tracker.ingest_bgra(&[to, to, to, 255]);
+            dirty = false;
+            // Same gate as `GlassRenderer::set_backdrop_luma`, which needs a window.
+            if (luma - reading.luma).abs() > 0.005 {
+                luma = reading.luma;
+                dirty = true;
+            }
+            let next = apply_vibrancy(look, reading, vibrancy);
+            dirty |= next != effective;
+            effective = next;
+        }
+        assert!(!dirty, "still drawing after {samples} samples");
+        (samples, tracker.reading())
+    }
+
+    #[test]
+    fn reading_settles_on_a_still_backdrop_and_stops_drawing() {
+        // The tracker smooths by 0.22 and the renderer ignores steps of 0.005 or less.
+        let tolerance = 0.005 / 0.22;
+        for (from, to) in [(0, 255), (255, 0), (0, 143), (255, 112), (128, 128)] {
+            let (samples, reading) = settle(from, to, LookParams::default(), 0.0, 18);
+            let target = f32::from(to) / 255.0;
+            assert!(samples <= 17, "{from}->{to}: {samples}");
+            assert!((reading.luma - target).abs() <= tolerance, "{from}->{to}");
+        }
+        let (_, white) = settle(0, 255, LookParams::default(), 0.0, 18);
+        assert!(white.prefers_light_ui);
+    }
+
+    #[test]
+    fn vibrant_reading_also_comes_to_rest() {
+        let black_tint = LookParams {
+            tint_color: Some([0.0; 3]),
+            ..LookParams::default()
+        };
+        for look in [LookParams::default(), black_tint] {
+            for (from, to) in [(0, 255), (255, 0)] {
+                for vibrancy in [0.01, 0.5, 1.0] {
+                    let (samples, _) = settle(from, to, look, vibrancy, 500);
+                    println!("vibrancy {vibrancy} {from}->{to}: {samples} samples");
+                }
+            }
+        }
     }
 
     #[test]
