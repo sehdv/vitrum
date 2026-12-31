@@ -88,6 +88,7 @@ mod shader;
 mod shape;
 mod snapshot;
 mod spring;
+mod still_source;
 mod surface;
 mod system_prefs;
 mod theme;

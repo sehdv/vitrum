@@ -125,6 +125,7 @@ jobs:
               cargo test --lib keybind:: &&
               cargo test --lib interop:: &&
               cargo test --lib snapshot:: &&
+              cargo test --lib still_source:: &&
               cargo test --lib components::
           - suite: integration-and-docs
             cmd: cargo test --tests && cargo test --doc
