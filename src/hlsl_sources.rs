@@ -241,6 +241,14 @@ float ridge_slope(float v) {
     return smoothstep(-0.03, 0.03, f) * 2.0 - 1.0;
 }
 
+// 0 at 0, smooth up to 1 at `width`. Not `smoothstep`: with a width it knows, the compiler can
+// lose a factor of t (at 0.25, say), so `surface.z`, above 0 wherever this runs, hides it.
+float taper(float width, float v) {
+    float w = width + min(surface.z, 0.0);
+    float t = max(min(v, w), 0.0) / w;
+    return t * t * (3.0 - 2.0 * t);
+}
+
 // Jittered cells: concave dents or convex bumps, both fading to flat at the cell border.
 float2 cell_slope(float2 q, bool convex) {
     float2 base = floor(q);
@@ -265,7 +273,7 @@ float2 cell_slope(float2 q, bool convex) {
         // A narrow band, so that most of each dent stays concave.
         return nearest * smoothstep(0.0, 0.12, d2 - d1);
     }
-    return -nearest * smoothstep(0.0, 0.25, d2 - d1);
+    return -nearest * taper(0.25, d2 - d1);
 }
 
 // About one cell in three holds a bubble that stays inside it.
