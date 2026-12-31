@@ -21,9 +21,13 @@ use crate::liquid::{GpuLiquid, LiquidParams};
 use crate::look::{GlassPreset, LookParams};
 use crate::presenter::window_uv_rect;
 use crate::quality::{QualityTier, scaled_blur_dimensions};
+use crate::sensor::{BackdropEvent, Changed, Watch, WatchId, WatchRect, WatchState};
 use crate::shape::{DropShadow, GlassShape};
 use crate::spring::Spring1D;
-use crate::types::{CaptureConfig, CaptureError, CaptureMode, Hwnd, ScreenRect};
+use crate::types::{
+    CaptureConfig, CaptureError, CaptureMode, Hwnd, ScreenRect, TextureRegion,
+    crop_screen_rect_to_texture,
+};
 use crate::wgc::{CapturedFrame, MonitorCapture};
 
 /// Per-window glass configuration options.
@@ -145,6 +149,175 @@ impl EffectState {
     }
 }
 
+/// New frames after a present that may carry its echo: a frame already queued
+/// can come first.
+const ECHO_FRAMES: u8 = 2;
+
+/// Whether `parts`, all inside `target`, leave no pixel of it uncovered.
+fn covers(target: TextureRegion, parts: &[TextureRegion]) -> bool {
+    // A gap starts at the top of `target` or where a part ends, so only those rows are checked.
+    let rows = parts.iter().map(|p| p.y + p.height).chain([target.y]);
+    rows.filter(|&y| y < target.y + target.height).all(|y| {
+        let mut row: Vec<_> = parts
+            .iter()
+            .filter(|p| p.y <= y && y < p.y + p.height)
+            .collect();
+        row.sort_by_key(|p| p.x);
+        let reach = row.iter().fold(target.x, |reach, p| {
+            if p.x <= reach {
+                reach.max(p.x + p.width)
+            } else {
+                reach
+            }
+        });
+        reach >= target.x + target.width
+    })
+}
+
+/// A frame's changed areas in window pixels, without those that are the echo of
+/// presenting one of the `presented` rectangles (frame pixels). `None`: the
+/// frame reports no areas.
+///
+/// Windows reports a present as a change of exactly that rectangle, or of pieces
+/// that make it up when something else changed too.
+// shortcut: a real change of exactly such a rectangle looks the same and is
+// missed; only Windows could tell the two apart.
+fn changed_in_window(
+    dirty: Option<&[TextureRegion]>,
+    window: ScreenRect,
+    monitor: ScreenRect,
+    presented: &[TextureRegion],
+) -> Option<Vec<WatchRect>> {
+    let dirty = dirty?;
+    let mut echo = vec![false; dirty.len()];
+    for &rect in presented {
+        let inside = |a: &TextureRegion| {
+            a.x >= rect.x
+                && a.y >= rect.y
+                && a.x.saturating_add(a.width) <= rect.x + rect.width
+                && a.y.saturating_add(a.height) <= rect.y + rect.height
+        };
+        let pieces: Vec<_> = dirty
+            .iter()
+            .copied()
+            .filter(|a| *a != rect && inside(a))
+            .collect();
+        // Pieces that do not make it up are changes of their own, also beside the whole.
+        let split = covers(rect, &pieces);
+        for (echo, a) in echo.iter_mut().zip(dirty) {
+            *echo |= *a == rect || split && inside(a);
+        }
+    }
+    let left = window.left.saturating_sub(monitor.left);
+    let top = window.top.saturating_sub(monitor.top);
+    Some(
+        dirty
+            .iter()
+            .zip(echo)
+            .filter(|(_, echo)| !echo)
+            .map(|(a, _)| WatchRect {
+                x: (i64::from(a.x) - i64::from(left)) as f32,
+                y: (i64::from(a.y) - i64::from(top)) as f32,
+                width: a.width as f32,
+                height: a.height as f32,
+            })
+            .collect(),
+    )
+}
+
+/// The presents whose echo is still to come, in screen pixels.
+struct Echo {
+    glass: ScreenRect,
+    partial: Option<ScreenRect>,
+    frames_left: u8,
+}
+
+/// The window's watches with what is needed to feed them from captured frames,
+/// kept apart like [`LiquidState`].
+#[derive(Default)]
+struct WatchFeed {
+    state: WatchState,
+    /// The window rect of the last note; `None` makes the next one count everything.
+    noted: Option<ScreenRect>,
+    echo: Option<Echo>,
+    paused: bool,
+}
+
+impl WatchFeed {
+    /// Takes in the window rect and, if a new frame arrived, its changed areas,
+    /// monitor rect and size.
+    fn note(
+        &mut self,
+        now: Instant,
+        window: ScreenRect,
+        frame: Option<(Option<&[TextureRegion]>, ScreenRect, (u32, u32))>,
+    ) {
+        self.paused = false;
+        if self.state.is_empty() {
+            return;
+        }
+        let moved = self.noted != Some(window);
+        self.noted = Some(window);
+        let areas = frame.and_then(|(dirty, monitor, size)| {
+            let mut presented = Vec::new();
+            if let Some(echo) = self.echo.as_mut().filter(|echo| echo.frames_left > 0) {
+                echo.frames_left -= 1;
+                presented.extend(
+                    [Some(echo.glass), echo.partial]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|rect| {
+                            crop_screen_rect_to_texture(rect, monitor, size.0, size.1)
+                        }),
+                );
+            }
+            changed_in_window(dirty, window, monitor, &presented)
+        });
+        let changed = match &areas {
+            _ if moved => Changed::Everything,
+            Some(areas) => Changed::Areas(areas),
+            // A frame without areas, or no frame at all.
+            None if frame.is_some() => Changed::Everything,
+            None => return,
+        };
+        self.state
+            .note(now, (window.width(), window.height()), changed);
+    }
+
+    /// Remembers a present of the glass at `window`; `partial` is in window pixels.
+    fn presented(&mut self, window: ScreenRect, partial: Option<ScreenRect>) {
+        if self.state.is_empty() {
+            return;
+        }
+        let partial = partial.map(|r| ScreenRect {
+            left: r.left.saturating_add(window.left),
+            top: r.top.saturating_add(window.top),
+            right: r.right.saturating_add(window.left),
+            bottom: r.bottom.saturating_add(window.top),
+        });
+        self.echo = Some(Echo {
+            glass: window,
+            partial,
+            frames_left: ECHO_FRAMES,
+        });
+    }
+
+    /// The window is no longer looked at: say nothing until the next note, which
+    /// counts everything.
+    fn pause(&mut self) {
+        self.paused = true;
+        self.noted = None;
+        self.echo = None;
+    }
+
+    fn poll(&mut self, now: Instant) -> Vec<BackdropEvent> {
+        if self.paused {
+            return Vec::new();
+        }
+        self.state.poll(now)
+    }
+}
+
 /// Renders live liquid and frosted glass behind a single Win32 `HWND`.
 pub struct GlassRenderer {
     hwnd: Hwnd,
@@ -158,6 +331,7 @@ pub struct GlassRenderer {
     lenses: LensBank,
     liquid: LiquidState,
     effects: EffectState,
+    watches: WatchFeed,
     backdrop_luma: f32,
     cursor_px: Option<[f32; 2]>,
     last_frame: Option<CapturedFrame>,
@@ -199,6 +373,7 @@ impl GlassRenderer {
             lenses: LensBank::new(),
             liquid: LiquidState::new(),
             effects: EffectState::new(),
+            watches: WatchFeed::default(),
             backdrop_luma: 0.5,
             cursor_px: None,
             last_frame: None,
@@ -250,6 +425,23 @@ impl GlassRenderer {
         if self.effects.set(effects) {
             self.dirty = true;
         }
+    }
+
+    /// Adds, replaces or (with `None`) removes a watch on what lies behind the
+    /// window. Returns `false` if it is one too many.
+    pub fn set_watch(&mut self, id: WatchId, watch: Option<Watch>) -> bool {
+        self.watches.state.set(id, watch, Instant::now())
+    }
+
+    /// The watch events due now; `Still` needs no new frame.
+    pub fn take_backdrop_events(&mut self) -> Vec<BackdropEvent> {
+        self.watches.poll(Instant::now())
+    }
+
+    /// To call when the window stops being drawn: the watches report nothing until
+    /// the next [`Self::render_frame`], which counts as a change everywhere.
+    pub fn pause_watches(&mut self) {
+        self.watches.pause();
     }
 
     /// Sets or fades out a dynamic refractive lens (`slot` in `0..MAX_LENSES`).
@@ -373,6 +565,17 @@ impl GlassRenderer {
             got_new_frame = true;
         }
 
+        // Before any early return: the watches also work while nothing is drawn.
+        let new_frame = self.last_frame.as_ref().filter(|_| got_new_frame);
+        self.watches.note(
+            Instant::now(),
+            win_rect,
+            new_frame.map(|f| {
+                let size = (f.width(), f.height());
+                (f.dirty_regions(), f.monitor_rect(), size)
+            }),
+        );
+
         if !got_new_frame && !bounds_changed && !self.dirty && !animating {
             return Ok(false);
         }
@@ -476,6 +679,7 @@ impl GlassRenderer {
         self.gpu_timer.end(&context);
         let _ = self.gpu_timer.try_poll(&context);
         self.dcomp.present_dirty(present_dirty_rect)?;
+        self.watches.presented(win_rect, present_dirty_rect);
 
         self.last_window_rect = Some(win_rect);
         self.has_rendered_once = true;
@@ -542,6 +746,10 @@ mod selfcheck_liquid_state;
 #[cfg(test)]
 #[path = "tests/selfcheck_effect_state.rs"]
 mod selfcheck_effect_state;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_watch_feed.rs"]
+mod selfcheck_watch_feed;
 
 #[cfg(test)]
 mod tests {

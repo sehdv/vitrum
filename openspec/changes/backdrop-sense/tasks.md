@@ -7,7 +7,7 @@
 - [x] 1.4 Grid reading on the GPU (units/05-grid-reader.md)
 
 ## 2. Use
-- [ ] 2.1 Renderer notes watches (units/03-watch-renderer.md)
+- [x] 2.1 Renderer notes watches (units/03-watch-renderer.md)
 - [ ] 2.2 Renderer: calm
 - [ ] 2.3 Renderer: grid
 - [ ] 2.4 Engine: watches, calm, grid

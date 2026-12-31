@@ -5,7 +5,8 @@ Read first: openspec/changes/backdrop-sense/design.md and specs/backdrop-sense/s
 Do not touch: committed selfcheck_ tests, other production files. In src/lib.rs and .github/workflows/ci.yml add only your own lines.
 Stop rule: report a wrong or unclear spec instead of guessing.
 
-Needs unit 01 and branch fix/stale-backdrop merged in.
+Needs unit 01. The branch fix/stale-backdrop is merged in later; from then on frame.dirty_regions() also covers frames that were replaced or possibly dropped (None = everything), so build on that call and nothing else.
+Measured: presenting the glass makes Windows deliver a frame whose only changed area is the glass rectangle itself. fix/idle-drawing removes the redraw that follows from it, but such a frame still arrives once after every present. Say in your spec what the watches make of it (a Still event must not be held back for ever, a Changed event must not be reported for our own present), and which part can be told apart: a frame whose areas in reach all lie inside the rectangle we presented since the last frame may be our own echo or a real change under it. Propose the honest rule.
 
 ## Interfaces
 Produces: `GlassRenderer::set_watch(&mut self, id: WatchId, watch: Option<Watch>) -> bool`, `take_backdrop_events(&mut self) -> Vec<BackdropEvent>`.
