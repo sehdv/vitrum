@@ -98,7 +98,7 @@ fn shrink(
     size: (u32, u32),
     uv: [f32; 4],
 ) -> Vec<u8> {
-    assert!(reader.request(&d3d.context, srv, size, uv).unwrap());
+    assert!(reader.request(&d3d.context, srv, size, uv).expect("reader"));
     wait(d3d, reader)
 }
 
@@ -237,9 +237,21 @@ fn a_busy_gpu_is_not_waited_for() {
     let (d3d, mut reader) = setup();
     let srv = bgra(&d3d, (64, 36), |_, _| [0, 0, 255]);
     for _ in 0..20 {
-        assert!(reader.request(&d3d.context, &srv, (64, 36), HEAVY).unwrap());
-        if reader.try_take_pixels(&d3d.context).unwrap().is_none() {
-            assert!(!reader.request(&d3d.context, &srv, (64, 36), FULL).unwrap());
+        assert!(
+            reader
+                .request(&d3d.context, &srv, (64, 36), HEAVY)
+                .expect("reader")
+        );
+        if reader
+            .try_take_pixels(&d3d.context)
+            .expect("reader")
+            .is_none()
+        {
+            assert!(
+                !reader
+                    .request(&d3d.context, &srv, (64, 36), FULL)
+                    .expect("reader")
+            );
             assert_solid(&wait(&d3d, &mut reader), [0, 0, 255], "heavy");
             return;
         }
@@ -256,18 +268,31 @@ fn a_cancelled_result_still_on_the_gpu_never_appears() {
     let red = bgra(&d3d, (64, 36), |_, _| [0, 0, 255]);
     let blue = bgra(&d3d, (64, 36), |_, _| [255, 0, 0]);
     for _ in 0..3 {
-        assert!(reader.request(&d3d.context, &red, (64, 36), HEAVY).unwrap());
+        assert!(
+            reader
+                .request(&d3d.context, &red, (64, 36), HEAVY)
+                .expect("reader")
+        );
         reader.cancel();
-        assert!(reader.try_take_pixels(&d3d.context).unwrap().is_none());
+        assert!(
+            reader
+                .try_take_pixels(&d3d.context)
+                .expect("reader")
+                .is_none()
+        );
         let got = shrink(&d3d, &mut reader, &blue, (64, 36), FULL);
         assert_solid(&got, [255, 0, 0], "after cancel");
     }
     for _ in 0..100 {
-        assert!(reader.request(&d3d.context, &red, (64, 36), FULL).unwrap());
+        assert!(
+            reader
+                .request(&d3d.context, &red, (64, 36), FULL)
+                .expect("reader")
+        );
         reader.cancel();
         reader.cancel();
     }
-    assert!(reader.try_take(&d3d.context).unwrap().is_none());
+    assert!(reader.try_take(&d3d.context).expect("reader").is_none());
     let got = shrink(&d3d, &mut reader, &blue, (64, 36), FULL);
     assert_solid(&got, [255, 0, 0], "after many cancels");
 }
@@ -277,7 +302,11 @@ fn refused_input_leaves_the_pending_request_alone() {
     let (d3d, mut reader) = setup();
     let red = bgra(&d3d, (64, 36), |_, _| [0, 0, 255]);
     let blue = bgra(&d3d, (64, 36), |_, _| [255, 0, 0]);
-    assert!(reader.request(&d3d.context, &red, (64, 36), FULL).unwrap());
+    assert!(
+        reader
+            .request(&d3d.context, &red, (64, 36), FULL)
+            .expect("reader")
+    );
     assert!(reader.request(&d3d.context, &blue, (0, 0), FULL).is_err());
     let nan = [f32::NAN; 4];
     assert!(reader.request(&d3d.context, &blue, (64, 36), nan).is_err());
@@ -309,10 +338,14 @@ fn the_grid_keeps_left_right_top_and_bottom() {
     let srv = bgra(&d3d, size, |x, y| {
         [u8::from(y >= 450) * 255, 0, u8::from(x >= 800) * 255]
     });
-    assert!(reader.request(&d3d.context, &srv, size, FULL).unwrap());
+    assert!(
+        reader
+            .request(&d3d.context, &srv, size, FULL)
+            .expect("reader")
+    );
     let start = Instant::now();
     let grid = loop {
-        if let Some(grid) = reader.try_take(&d3d.context).unwrap() {
+        if let Some(grid) = reader.try_take(&d3d.context).expect("reader") {
             break grid;
         }
         assert!(start.elapsed() < Duration::from_secs(60), "no grid");
@@ -323,6 +356,10 @@ fn the_grid_keeps_left_right_top_and_bottom() {
         (0, 8, [0.0, 0.0, 1.0]),
         (15, 8, [1.0, 0.0, 1.0]),
     ] {
-        assert_eq!(grid.cell(col, row).unwrap().rgb, rgb, "cell {col},{row}");
+        assert_eq!(
+            grid.cell(col, row).expect("cell").rgb,
+            rgb,
+            "cell {col},{row}"
+        );
     }
 }
