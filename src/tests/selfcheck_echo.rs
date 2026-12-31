@@ -30,7 +30,7 @@ use super::*;
 const GREY: u32 = 0x0080_8080;
 
 /// Top left of the still window; the glass is at `GLASS` inside it.
-const STILL: (i32, i32) = (1300, 300);
+const STILL: (i32, i32) = (560, 300);
 const GLASS: (i32, i32, i32, i32) = (80, 80, 160, 200);
 
 /// The WinRT apartment ends with the last thread in it, while the factories cached by the
