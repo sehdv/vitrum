@@ -13,5 +13,7 @@ Needs units 02 and 03. Files you create: crates/vitrum-capi/include/vitrum.h, cr
 - The header compiles as C and C++ (`extern "C"`, include guard, stdint types) and carries the doc comments. No name without the prefix `vitrum`/`Vitrum`/`VITRUM`.
 - C#: namespace Vitrum, class NativeMethods, DLL name `vitrum_capi`.
 
+- Handed over by unit 03: no function signature uses VitrumTone, VitrumPattern, VitrumShapeKind or VitrumQuality (the struct fields are u32), so both generators must be told to include them. The four `*_init` functions and `vitrum_look_preset` take `size: u32`; `VitrumOptions` holds pointers to the look and shape.
+
 Check: `cargo test -p vitrum-capi --test selfcheck_bindings`
 Expected size: about 60 lines of test
