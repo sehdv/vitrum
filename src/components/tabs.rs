@@ -95,6 +95,12 @@ impl GlassSegmentedTabs {
         self.pill.step(dt_secs)
     }
 
+    /// Returns the number of tabs, at least 1.
+    #[must_use]
+    pub fn tab_count(&self) -> usize {
+        self.tab_count
+    }
+
     /// Returns the currently selected tab index.
     #[must_use]
     pub fn selected(&self) -> usize {
