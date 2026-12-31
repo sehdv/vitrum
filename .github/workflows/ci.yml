@@ -80,7 +80,8 @@ jobs:
               cargo test --lib hit_region:: &&
               cargo test --lib dpi:: &&
               cargo test --lib surface:: &&
-              cargo test --lib liquid::
+              cargo test --lib liquid:: &&
+              cargo test --lib effects::
           - suite: shaders-and-gpu
             cmd: >-
               cargo test --lib d3d:: &&

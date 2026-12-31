@@ -4,8 +4,8 @@
 - With all strengths 0 the picture is identical, bit for bit, to the one before.
 - Every formula is our own, from the physics: no shader code from elsewhere.
 - **Thin film**: reflectance per colour `R = sin^2(2 pi n d cos_t / lambda)`, with n = 1.33, lambda = 630, 532 and 465 nm, d = film thickness in nm. `d` varies slowly over the pane. The result moves the colour towards a light grey, so it shows on black and on white.
-- **Water light**: a sum of waves as the water surface; the light gathers where the determinant of `I - D * Hessian` is near 0.
-- **Moving grain**: the grain pattern is shifted by a frame number.
+- **Water light**: the light lies on the borders between slowly moving cells, bent by a few sines, which gives a net of thin curves (units/04b-water-net.md).
+- **Moving grain**: the grain pattern is drawn anew for each of 64 frame numbers; frame 0 is the still pattern.
 - **One phase**: all movement comes from one phase in `0..2 pi`, advanced on the CPU. Each wave uses a whole multiple of it, so the loop has no seam and no precision is lost after days.
 - Movement redraws at most 30 times a second, grain alone 12 times. The engine worker already wakes at least that often, so its sleep rule stays. A hidden or covered window does not redraw.
 - Effects act on the pane, under the lenses, and follow `presence`.
