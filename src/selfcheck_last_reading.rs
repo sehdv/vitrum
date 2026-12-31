@@ -1,5 +1,6 @@
 //! Attack tests for the last-reading rule in `engine.rs`.
 
+use super::engine_window::window_without_renderer;
 use super::*;
 
 /// The frost-free gates of `GlassRenderer`, which needs a window: `set_backdrop_luma` and `set_look`.
@@ -239,20 +240,7 @@ fn the_tint_follows_every_reading_unless_it_would_redraw_forever() {
 #[test]
 fn a_read_without_a_renderer_leaves_the_frame_unread() {
     for strength in [0.0, 1.0] {
-        let mut win = ManagedWindow {
-            renderer: None,
-            options: GlassOptions::default(),
-            tracker: BackdropTracker::default(),
-            monitor: MonitorTracker::default(),
-            recovery: RecoveryBackoff::default(),
-            next_recovery_at: None,
-            status: WindowStatus::Running,
-            last_render: Instant::now(),
-            frame_counter: 2,
-            sampling: SampleRule::default(),
-            last_pacing: None,
-            was_rendered: true,
-        };
+        let mut win = window_without_renderer(2);
         win.sampling.drawn(win.frame_counter);
         sample_backdrop(&mut win, strength);
         assert_eq!(win.tracker.reading(), BackdropReading::default());
