@@ -36,7 +36,8 @@ impl GlassRangeSlider {
         let lo = raw_lo.min(1.0 - min_gap);
         let hi = hi.max(lo + min_gap).min(1.0);
         Self {
-            track,
+            // Hit test, drag and lenses all read this one cleaned rectangle.
+            track: UiRect::new(track.x, track.y, track.width, track.height),
             low: lo,
             high: hi,
             min_gap,
