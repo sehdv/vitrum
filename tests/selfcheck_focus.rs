@@ -9,6 +9,11 @@ const SHIFT: Modifiers = Modifiers {
 };
 const ARROWS: [KeyCode; 4] = [KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right];
 
+/// Offsets of elements, and the one that must be reached.
+type Case<'a> = (&'a [(f32, f32)], Option<FocusId>);
+/// A direction, and how a layout is turned towards it.
+type Turn = (KeyCode, fn(f32, f32) -> (f32, f32));
+
 /// A 20 x 20 element centred on `(x, y)`.
 fn at(x: f32, y: f32) -> UiRect {
     UiRect::new(x - 10.0, y - 10.0, 20.0, 20.0)
@@ -148,7 +153,7 @@ fn tab_continues_at_the_place_of_an_unregistered_focus() {
 #[test]
 fn arrows_move_to_the_nearest_element_in_the_cone() {
     // Offsets of elements 2.. from element 1, and the expected target of Right.
-    let cases: [(&[(f32, f32)], Option<FocusId>); 9] = [
+    let cases: [Case; 9] = [
         (&[(100.0, 0.0), (50.0, 0.0)], Some(3)),
         (&[(50.0, 50.0)], Some(2)),
         (&[(50.0, 51.0)], None),
@@ -161,7 +166,7 @@ fn arrows_move_to_the_nearest_element_in_the_cone() {
         (&[(100.0, 0.0), (100.0, 0.0)], Some(2)),
     ];
     // Right, then the same layout turned towards each other direction.
-    let turns: [(KeyCode, fn(f32, f32) -> (f32, f32)); 4] = [
+    let turns: [Turn; 4] = [
         (KeyCode::Right, |x, y| (x, y)),
         (KeyCode::Left, |x, y| (-x, y)),
         (KeyCode::Down, |x, y| (y, x)),
