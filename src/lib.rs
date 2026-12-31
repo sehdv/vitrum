@@ -39,6 +39,7 @@
 
 mod access;
 mod access_values;
+mod access_window;
 mod blur;
 mod capture_pool;
 mod color;
@@ -93,6 +94,7 @@ mod wgc;
 mod win_chrome;
 
 pub use access::{AccessTree, Accessible};
+pub use access_window::{AccessAction, AccessError, AccessWindow};
 pub use accesskit;
 pub use blur::{MAX_BLUR_LEVELS, compute_mip_dimensions};
 pub use capture_pool::{CapturePoolRegistry, SharedCaptureKey};
