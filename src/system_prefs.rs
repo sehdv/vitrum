@@ -1,7 +1,7 @@
 //! Windows system theme, transparency, high-contrast, and accent color preferences.
 
 use windows::Win32::Graphics::Dwm::DwmGetColorizationColor;
-use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, GetSysColor};
+use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -72,6 +72,13 @@ fn decode_colorref(colorref: u32) -> [f32; 3] {
 pub fn query_window_rgb() -> [f32; 3] {
     // SAFETY: `GetSysColor` takes an index by value and has no preconditions.
     decode_colorref(unsafe { GetSysColor(COLOR_WINDOW) })
+}
+
+/// The system's window text colour as sRGB display values.
+#[must_use]
+pub(crate) fn query_window_text_rgb() -> [f32; 3] {
+    // SAFETY: `GetSysColor` takes an index by value and has no preconditions.
+    decode_colorref(unsafe { GetSysColor(COLOR_WINDOWTEXT) })
 }
 
 fn read_hkcu_personalize_dword(value_name: &str) -> Option<u32> {
@@ -251,3 +258,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/selfcheck_window_text.rs"]
+mod selfcheck_window_text;
