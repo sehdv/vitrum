@@ -10,7 +10,7 @@
 - [x] 2.1 Tree type (units/04-tree.md)
 - [x] 2.2 Window adapter (units/05-adapter.md)
 - [x] 2.3 Values: slider, range slider, dial, stepper, rating, volume and similar (units/06-values.md)
-- [ ] 2.4 Choices: checkbox, switch, radio, select, tabs and similar (units/07-choices.md)
+- [x] 2.4 Choices: checkbox, switch, radio, select, tabs and similar (units/07-choices.md)
 - [ ] 2.5 Actions and containers: button, chip, navigation, modal and similar (units/08-containers.md)
 
 ## 3. Finish

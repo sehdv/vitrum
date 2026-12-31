@@ -14,6 +14,7 @@ Files below src/ use .expect(..), never .unwrap(), tests too (node scripts/lint-
 In src/access_containers.rs the implementation for every control in src/components/ that reacts to a pointer or shows a state and has none yet: button, fab, search pill, accordion, sidebar, navbar, breadcrumb, command bar, floating toolbar, dock, carousel, tree row, modal, drawer, popover, context bar, radial menu, tooltip, toast, notification stack, action sheet, bottom sheet, alert banner, spotlight, media card, mini player, title bar. A control that only draws (shimmer, metric tile and the like) gets none; list those you left out.
 - Open overlays are Dialog, AlertDialog, Menu or the like and carry the modal flag only when they trap the focus; a closed one is hidden. Toasts and banners are live regions (status polite, alert assertive).
 - Accordion and tree row carry the expanded state.
+- What Windows makes of a node decides, not only the ARIA pattern: accesskit_consumer (node.rs:674-689) treats a node with `selected` or `expanded` as not invocable. So a Button never carries `selected` (use aria_current for the current entry of a navigation), and an expandable node offers Expand when closed and Collapse when open next to Click. Reuse the test windows_can_press_whatever_offers_a_click of unit 07 as the model: every action offered must be usable through a Windows pattern.
 
 ## Rules for every node
 - The role that the ARIA Authoring Practices give the control; a control without its own pattern takes the nearest one. Name the source in the test table.

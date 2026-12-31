@@ -9,6 +9,8 @@ const ROOT: NodeId = NodeId(0);
 
 /// A control that can describe itself to screen readers.
 ///
+/// An app must be ready for `Click`, `Focus`, `Increment`, `Decrement`, `SetValue`, `Expand` and `Collapse` actions.
+///
 /// ```
 /// use vitrum::accesskit::Role;
 /// use vitrum::components::UiRect;
@@ -24,6 +26,14 @@ const ROOT: NodeId = NodeId(0);
 pub trait Accessible {
     /// Returns the node of the control's present state, named `label`.
     fn access_node(&self, label: &str) -> Node;
+
+    /// Returns part `index` of a group (a radio button, a tab, an option),
+    /// named `label`; `None` when there is no such part. The app gives each
+    /// part an id of its own.
+    fn access_item(&self, index: usize, label: &str) -> Option<Node> {
+        let _ = (index, label);
+        None
+    }
 }
 
 /// The controls of a window as accessibility nodes, all children of the window.

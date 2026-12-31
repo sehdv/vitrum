@@ -38,6 +38,7 @@
 //! ```
 
 mod access;
+mod access_choices;
 mod access_values;
 mod access_window;
 mod blur;
