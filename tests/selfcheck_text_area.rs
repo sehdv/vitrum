@@ -3,6 +3,9 @@
 use vitrum::components::{GlassTextArea, PointerEvent, TextLayout, UiRect};
 use vitrum::{KeyCode, Modifiers, TextEdit, TextEvent};
 
+/// Where the caret starts, and where each key takes it.
+type Walk<'a> = (f32, usize, &'a [(KeyCode, usize)]);
+
 const COLS: usize = 10;
 /// Wrapped rows: 0..10, 10..=20, "xy", an empty line, "uvwxyz" (25..=31).
 const PARA: &str = "abcdefghijKLMNOpqrst\nxy\n\nuvwxyz";
@@ -113,7 +116,7 @@ fn click(a: &mut GlassTextArea, grid: &Grid, p: (f32, f32)) {
 #[test]
 fn vertical_keys_keep_the_first_x_and_stop_at_the_ends() {
     use KeyCode::{Down, PageDown, PageUp, Up};
-    let cases: &[(f32, usize, &[(KeyCode, usize)])] = &[
+    let cases: &[Walk] = &[
         (
             40.0,
             7,
