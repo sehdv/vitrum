@@ -3,8 +3,8 @@
 ## 1. Settings
 - [x] 1.1 When a pane is solid, and its colour (units/01-solid.md)
 - [x] 1.1b A flat colour instead of the screen in the renderer (units/01b-solid-backdrop.md)
-- [ ] 1.2 The engine follows the settings (units/02-follow.md)
-- [ ] 1.3 No animations when switched off (units/03-still.md)
+- [x] 1.2 The engine follows the settings (units/02-follow.md)
+- [x] 1.3 No animations when switched off (units/03-still.md)
 
 ## 2. Screen readers
 - [x] 2.1 Tree type (units/04-tree.md)
@@ -15,5 +15,5 @@
 
 ## 3. Finish
 - [ ] 3.1 High-contrast outline (after the shader work is merged in)
-- [ ] 3.2 README
+- [x] 3.2 README
 - [x] 3.3 A real window read by a UI Automation client

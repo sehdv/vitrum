@@ -96,6 +96,11 @@ impl Looks {
         (look, solid)
     }
 
+    /// Following the settings while animations are off: only end states are shown.
+    fn still(&self) -> bool {
+        self.follow && !self.prefs.animations_enabled
+    }
+
     /// Takes newly read settings and tells whether the looks must be sent again.
     fn refresh(&mut self, prefs: SystemGlassPrefs, window_rgb: [f32; 3]) -> bool {
         let changed = (self.prefs, self.window_rgb) != (prefs, window_rgb);
@@ -186,8 +191,12 @@ impl GlassEngine {
         let _ = self.tx.send(EngineCmd::SetVibrancy(strength));
     }
 
-    /// Sets whether the panes follow the Windows high contrast and transparency
-    /// settings. On from the start.
+    /// Sets whether the panes follow the Windows high contrast, transparency and
+    /// animation settings. On from the start.
+    ///
+    /// While the panes follow and animations are off, look, lens and liquid
+    /// changes show their end state in the next frame. Springs that components of
+    /// the app run themselves are the app's own.
     pub fn set_follow_system_prefs(&self, follow: bool) {
         let _ = self.tx.send(EngineCmd::SetFollowSystemPrefs(follow));
     }
@@ -299,6 +308,36 @@ fn refresh_looks(
     }
 }
 
+/// Moves the look transition on by `dt` seconds. While still, it and the lens and
+/// presence movements jump to their end. Runs after the commands, before the frames.
+fn step_motion(
+    windows: &mut HashMap<Hwnd, ManagedWindow>,
+    global_look: &mut Option<LookParams>,
+    look_transition: &mut LookTransition,
+    looks: &Looks,
+    dt: f32,
+) {
+    let still = looks.still();
+    if look_transition.is_active() {
+        if still {
+            while look_transition.step(1.0) {}
+        } else {
+            look_transition.step(dt);
+        }
+        let cur_look = look_transition.current();
+        *global_look = Some(cur_look);
+        for win in windows.values_mut() {
+            win.options.look = cur_look;
+            send_look(win, looks);
+        }
+    }
+    if still {
+        for renderer in windows.values_mut().filter_map(|w| w.renderer.as_mut()) {
+            renderer.finish_motion();
+        }
+    }
+}
+
 fn run_worker(
     rx: Receiver<EngineCmd>,
     shared: Arc<RwLock<SharedSnapshot>>,
@@ -373,15 +412,13 @@ fn run_worker(
 
         let dt = last_step.elapsed().as_secs_f32();
         last_step = Instant::now();
-        if look_transition.is_active() {
-            look_transition.step(dt);
-            let cur_look = look_transition.current();
-            global_look = Some(cur_look);
-            for win in windows.values_mut() {
-                win.options.look = cur_look;
-                send_look(win, &looks);
-            }
-        }
+        step_motion(
+            &mut windows,
+            &mut global_look,
+            &mut look_transition,
+            &looks,
+            dt,
+        );
 
         if last_power_check.elapsed() >= Duration::from_secs(2) {
             power = query_power_source();
@@ -827,6 +864,14 @@ fn publish_snapshot(
 mod selfcheck_follow_prefs;
 
 #[cfg(test)]
+#[path = "tests/engine_still.rs"]
+mod still;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_still.rs"]
+mod selfcheck_still;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1206,7 +1251,7 @@ mod tests {
     }
 
     /// Draws the frame after which a renderer springs presence instead of snapping.
-    fn draw_first_frame(renderer: &mut GlassRenderer) -> bool {
+    pub(super) fn draw_first_frame(renderer: &mut GlassRenderer) -> bool {
         (0..50).any(|_| {
             matches!(
                 renderer.render_frame(Some(Duration::from_millis(100))),
