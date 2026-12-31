@@ -27,7 +27,7 @@
 - [x] 2.22 color_swatch (units/24)
 - [x] 2.23 radial_menu (units/25)
 - [x] 2.24 context_bar (units/26)
-- [ ] 2.25 split_pane (units/27)
+- [x] 2.25 split_pane (units/27)
 - [x] 2.26 tree_row (units/28)
 - [ ] 2.27 breadcrumb (units/29)
 - [ ] 2.28 timeline (units/30)

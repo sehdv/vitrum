@@ -18,3 +18,5 @@ Settled for units in progress:
 Fixes made after a builder's own attack, for the later break-it run:
 - motion: src/scroll.rs set_extent leaves running glides alone; bounce cap halved
 - keyboard: src/components/range_slider.rs:103-111 snap within 1e-6 of an end; src/focus.rs:236-239 tab with nothing registered; src/components/stepper.rs:70-87 page arithmetic on huge ranges; key during a held press
+- src/components/avatar_ring.rs step: the step that ends the pulse returns true
+- src/components/context_bar.rs on_key: aims at the slot middle, not the action rect (many actions on a narrow bar)
