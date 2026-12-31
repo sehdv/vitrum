@@ -18,7 +18,7 @@
 - [x] 2.13 pagination (units/15)
 - [x] 2.14 accordion (units/16)
 - [x] 2.15 dial (units/17)
-- [ ] 2.16 chip (units/18)
+- [x] 2.16 chip (units/18)
 - [ ] 2.17 dock (units/19)
 - [ ] 2.18 navbar (units/20)
 - [ ] 2.19 sidebar (units/21)
