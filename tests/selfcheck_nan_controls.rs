@@ -343,7 +343,8 @@ fn drive<T>(o: &mut Out, a: UiRect, b: UiRect, c: &Control<T>) {
             after(t, o);
         }
     };
-    let phases: [&dyn Fn(&mut T, &mut Out); 3] = [&pointer, &keys, &other];
+    type Phase<'a, T> = &'a dyn Fn(&mut T, &mut Out);
+    let phases: [Phase<T>; 3] = [&pointer, &keys, &other];
     for phase in phases {
         guarded(o, |o| {
             let mut t = (c.make)(a, b);

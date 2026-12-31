@@ -82,8 +82,8 @@ println!("luma={:.2}, contrast={:.1}", reading.luma, palette.contrast_ratio);
 | `Rain` | 0.12 | 0.16 | 0.55 | 0.20 | Auto | Rain |
 | `Antique` | 0.03 | 0.10 | 0.50 | 0.16 | Auto | Antique |
 | `Opal` | 0.90 | 0.46 | 0.20 | 0.06 | Light | Smooth |
-| `SeaGlass` | 0.66 | 0.36 | 0.34 | 0.12 | Auto | Smooth |
-| `Cobalt` | 0.10 | 0.42 | 0.66 | 0.34 | Dark | Smooth |
+| `SeaGlass` | 0.66 | 0.50 | 0.34 | 0.12 | Auto | Smooth |
+| `Cobalt` | 0.10 | 0.58 | 0.66 | 0.34 | Dark | Smooth |
 
 Any look can carry a relief. `scale_px` is the size of one pattern period in physical pixels (`4..=400`), `depth` runs from `0.0` (flat) to `1.0`, and `angle_deg` rotates the pattern. High contrast or disabled transparency forces flat glass when a look goes through `effective_look_for_prefs`.
 
