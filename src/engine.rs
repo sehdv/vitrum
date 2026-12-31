@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::backdrop::{BackdropArea, BackdropImage};
 use crate::dpi::window_scale_factor;
 use crate::glass_shader::GlassOutline;
-use crate::lens::LensSpec;
+use crate::lens::{LensSpec, MAX_LENSES};
 use crate::liquid::LiquidParams;
 use crate::look::{GlassPreset, LookParams};
 use crate::luma::{BackdropReading, BackdropTracker};
@@ -334,6 +334,8 @@ struct ManagedWindow {
     liquid: LiquidParams,
     /// The picture every renderer of this window is built over; `None`: the screen.
     source: Option<Picture>,
+    /// The wanted lens of every slot, kept for the renderers still to come.
+    lenses: [Option<LensSpec>; MAX_LENSES],
     tracker: BackdropTracker,
     monitor: MonitorTracker,
     recovery: RecoveryBackoff,
@@ -535,6 +537,7 @@ fn run_worker(
                     &looks,
                     &mut win.source,
                     fallback_image(&shared),
+                    &win.lenses,
                 ) {
                     Ok(reattached) => {
                         win.renderer = Some(reattached);
@@ -564,6 +567,7 @@ fn run_worker(
                     &looks,
                     &mut win.source,
                     fallback_image(&shared),
+                    &win.lenses,
                 ) {
                     Ok(reattached) => {
                         #[cfg(test)]
@@ -649,6 +653,8 @@ fn run_worker(
             }
             match render_res {
                 Ok(true) => {
+                    #[cfg(test)]
+                    tests::drew(hwnd, win.renderer.as_mut());
                     let us = t0.elapsed().as_micros() as u64;
                     metrics.record_rendered(us);
                     win.recovery.reset();
@@ -740,8 +746,8 @@ fn attach_capture(hwnd: Hwnd, options: GlassOptions) -> Result<GlassRenderer, Ca
     GlassRenderer::attach(hwnd, CaptureConfig::default(), options)
 }
 
-/// The one way to build a window's renderer, so that none starts without its liquid values
-/// or its adapted look. Over `source` if the window has one, else over the screen.
+/// The one way to build a window's renderer, so that none starts without its liquid values,
+/// lenses or adapted look. Over `source` if the window has one, else over the screen.
 /// When that fails for good, `fallback` becomes the window's source.
 fn attach_renderer(
     hwnd: Hwnd,
@@ -750,6 +756,7 @@ fn attach_renderer(
     looks: &Looks,
     source: &mut Option<Picture>,
     fallback: Option<BackdropImage>,
+    lenses: &[Option<LensSpec>; MAX_LENSES],
 ) -> Result<GlassRenderer, CaptureError> {
     let (options, solid) = creation_look(options, looks);
     let over = |(image, area): &Picture| GlassRenderer::attach_image(hwnd, image, *area, options);
@@ -775,6 +782,9 @@ fn attach_renderer(
     };
     renderer.set_solid_backdrop(solid);
     renderer.set_liquid(liquid);
+    for (slot, spec) in lenses.iter().enumerate() {
+        renderer.set_lens_snapped(slot, *spec);
+    }
     Ok(renderer)
 }
 
@@ -823,6 +833,7 @@ fn handle_cmd(
                         options,
                         liquid,
                         source,
+                        lenses: [None; MAX_LENSES],
                         tracker: BackdropTracker::default(),
                         monitor: MonitorTracker::new(query_window_monitor(hwnd)),
                         recovery: RecoveryBackoff::default(),
@@ -840,7 +851,15 @@ fn handle_cmd(
                 return true;
             }
             let fallback = fallback_image(shared);
-            match attach_renderer(hwnd, options, liquid, looks, &mut source, fallback) {
+            match attach_renderer(
+                hwnd,
+                options,
+                liquid,
+                looks,
+                &mut source,
+                fallback,
+                &[None; MAX_LENSES],
+            ) {
                 Ok(renderer) => {
                     windows.insert(
                         hwnd,
@@ -849,6 +868,7 @@ fn handle_cmd(
                             options,
                             liquid,
                             source,
+                            lenses: [None; MAX_LENSES],
                             tracker: BackdropTracker::default(),
                             monitor: MonitorTracker::new(query_window_monitor(hwnd)),
                             recovery: RecoveryBackoff::default(),
@@ -879,6 +899,7 @@ fn handle_cmd(
                                 options,
                                 liquid,
                                 source,
+                                lenses: [None; MAX_LENSES],
                                 tracker: BackdropTracker::default(),
                                 monitor: MonitorTracker::new(query_window_monitor(hwnd)),
                                 recovery,
@@ -953,17 +974,23 @@ fn handle_cmd(
         }
         EngineCmd::SetLens { hwnd, slot, spec } => {
             if let Some(win) = windows.get_mut(&hwnd)
-                && let Some(renderer) = win.renderer.as_mut()
+                && let Some(kept) = win.lenses.get_mut(slot)
             {
-                renderer.set_lens(slot, spec);
+                *kept = spec;
+                if let Some(renderer) = win.renderer.as_mut() {
+                    renderer.set_lens(slot, spec);
+                }
             }
             true
         }
         EngineCmd::SetLensSnapped { hwnd, slot, spec } => {
             if let Some(win) = windows.get_mut(&hwnd)
-                && let Some(renderer) = win.renderer.as_mut()
+                && let Some(kept) = win.lenses.get_mut(slot)
             {
-                renderer.set_lens_snapped(slot, spec);
+                *kept = spec;
+                if let Some(renderer) = win.renderer.as_mut() {
+                    renderer.set_lens_snapped(slot, spec);
+                }
             }
             true
         }
@@ -1062,3 +1089,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/selfcheck_first_frame.rs"]
 mod selfcheck_first_frame;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_keep_lenses.rs"]
+mod selfcheck_keep_lenses;

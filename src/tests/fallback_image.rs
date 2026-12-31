@@ -194,6 +194,7 @@ fn a_rebuild_keeps_the_windows_picture() {
             &settings(),
             source,
             fallback,
+            &[None; MAX_LENSES],
         );
         CAPTURE_FAILS.set(None);
         built.map(|r| r.mode())
