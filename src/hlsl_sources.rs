@@ -490,6 +490,12 @@ float3 draw_lens(
 }
 
 float4 ps_glass(PsIn i) : SV_Target {
+    // Presence scales the whole effect; the pane's alpha stays.
+    float presence = liquid.w;
+    if (presence <= 0.0) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+
     float2 win_size = max(win_size_and_uv_min.xy, float2(1.0, 1.0));
     float2 inv_win = 1.0 / win_size;
     float2 px = i.uv * win_size;
@@ -506,7 +512,7 @@ float4 ps_glass(PsIn i) : SV_Target {
         float sd = sdf_box(sp, shape_rect.zw, pane_radius(sp), shape_params.y);
         float blur = max(shadow_params.y, 1.0);
         float t = max(sd, 0.0) / blur;
-        shadow_alpha = exp(-t * t * 2.5) * shadow_params.x * (1.0 - shape_alpha);
+        shadow_alpha = exp(-t * t * 2.5) * shadow_params.x * presence * (1.0 - shape_alpha);
     }
 
     if (shape_alpha <= 0.001 && shadow_alpha <= 0.001) {
@@ -518,13 +524,14 @@ float4 ps_glass(PsIn i) : SV_Target {
 
     if (shape_alpha > 0.001) {
         float2 n = sdf_normal(p, shape_rect.zw, radius, shape_params.y);
-        float frost = look_a.x;
-        float tint_alpha = look_a.y;
-        float refraction = look_a.z;
+        float frost = look_a.x * presence;
+        float tint_alpha = look_a.y * presence;
+        float refraction = look_a.z * presence;
         float dispersion = look_a.w;
-        float saturation = look_b.x;
-        float rim_light = look_b.y;
-        float grain = look_b.z;
+        // Exactly look_b.x at presence 1, which a lerp need not be.
+        float saturation = look_b.x * presence + (1.0 - presence);
+        float rim_light = look_b.y * presence;
+        float grain = look_b.z * presence;
         float light_weight = look_b.w;
 
         float2 relief = float2(0.0, 0.0);
@@ -532,15 +539,20 @@ float4 ps_glass(PsIn i) : SV_Target {
         [branch]
         if (surface.x > 0.5 && surface.z > 0.0) {
             float2 s = relief_slope(p);
-            relief = s * surface.z * min(surface.y * 0.5, 24.0);
+            relief = s * surface.z * min(surface.y * 0.5, 24.0) * presence;
             float3 key = normalize(float3(-0.48, -0.78, 0.40));
             float facing = saturate(dot(normalize(float3(-s * surface.z, 1.0)), key));
             // Less what flat glass gets, so only slopes change the shade.
             relief_light = 0.35 * rim_light * surface.z * (pow(facing, 8.0) - pow(key.z, 8.0));
         }
 
+        // The gradient frosts the pane only; lenses keep `frost`.
+        float pane_frost = frost;
+        if (any(frost_fade.zw != 0.0)) {
+            pane_frost *= smoothstep(0.0, 1.0, dot(i.uv - frost_fade.xy, frost_fade.zw));
+        }
         float3 col = shade_refract(
-            i.uv, inv_win, n, d, shape_params.z, frost, refraction, dispersion, relief
+            i.uv, inv_win, n, d, shape_params.z, pane_frost, refraction, dispersion, relief
         );
         float edge_t = saturate(1.0 + d / max(shape_params.z, 1.0));
         float ndotv = saturate(1.0 - edge_t * 0.78);
@@ -563,7 +575,7 @@ float4 ps_glass(PsIn i) : SV_Target {
         // Interactive cursor specular sheen near the pointer.
         if (shape_params.w > 0.001) {
             float cdist = length(px - capture_uv_size.zw);
-            float sheen = exp(-(cdist * cdist) / (130.0 * 130.0)) * shape_params.w;
+            float sheen = exp(-(cdist * cdist) / (130.0 * 130.0)) * shape_params.w * presence;
             col = saturate(col + float3(1.0, 1.0, 1.0) * sheen * (0.09 + 0.25 * rim_band));
         }
 
@@ -626,7 +638,9 @@ float4 ps_glass(PsIn i) : SV_Target {
                 }
                 shade = max(shade, contact_shadow(v.dist, v.opacity));
             }
-            float alpha = max(lens_coverage(v.dist) * v.opacity, own_alpha);
+            // Scaled here, so the merged outline does not depend on presence.
+            float alpha = max(lens_coverage(v.dist) * v.opacity, own_alpha) * presence;
+            shade *= presence;
 
             // Soft lens contact shadow on base glass.
             col *= (1.0 - shade * (1.0 - alpha));

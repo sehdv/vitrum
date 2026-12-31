@@ -226,6 +226,10 @@ mod selfcheck_relief_creases;
 mod selfcheck_relief_dispersion;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_presence.rs"]
+mod selfcheck_presence;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::blur::BlurPyramid;
