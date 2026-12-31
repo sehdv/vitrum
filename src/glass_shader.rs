@@ -275,6 +275,10 @@ mod selfcheck_effect_film;
 mod selfcheck_effect_caustics;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_effect_grain.rs"]
+mod selfcheck_effect_grain;
+
+#[cfg(test)]
 #[path = "tests/selfcheck_presence.rs"]
 mod selfcheck_presence;
 

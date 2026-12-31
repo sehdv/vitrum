@@ -638,7 +638,9 @@ float4 ps_glass(PsIn i) : SV_Target {
 
         // Subtle zero-banding micro-grain for creamy frosted glass.
         if (grain > 0.001) {
-            float noise = (ign(px) - 0.5) * grain;
+            // shortcut: frame 0 keeps the finer `ign` texture, so one frame in 64 looks a little different.
+            float n = effect_light.z > 0.5 ? relief_hash(px + float2(0.0, 4099.0 * effect_light.z)).x : ign(px);
+            float noise = (n - 0.5) * grain;
             col = saturate(col + noise);
         }
 
