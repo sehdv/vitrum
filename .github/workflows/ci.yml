@@ -55,7 +55,10 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Rust clippy (-D warnings)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --workspace --all-targets --features raw-window-handle -- -D warnings
+        shell: bash
 
   test:
     name: test (${{ matrix.suite }})
@@ -122,7 +125,7 @@ jobs:
               cargo test --lib snapshot:: &&
               cargo test --lib components::
           - suite: integration-and-docs
-            cmd: cargo test --tests && cargo test --doc
+            cmd: cargo test --tests && cargo test --doc && cargo test --features raw-window-handle --test selfcheck_raw_window_handle
     steps:
       - uses: actions/checkout@v4
 

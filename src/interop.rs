@@ -4,6 +4,8 @@ use std::ffi::c_void;
 use std::num::NonZeroIsize;
 
 use crate::types::Hwnd;
+#[cfg(feature = "raw-window-handle")]
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 /// Trait implemented by any window handle type that can yield a Win32 [`Hwnd`].
 pub trait HasRawHwnd {
@@ -38,6 +40,22 @@ impl HasRawHwnd for *mut c_void {
 impl HasRawHwnd for windows::Win32::Foundation::HWND {
     fn raw_hwnd(&self) -> Option<Hwnd> {
         Hwnd::new(self.0 as isize)
+    }
+}
+
+/// Any window type that implements `raw-window-handle`'s `HasWindowHandle`, as a [`HasRawHwnd`].
+///
+/// Gives `None` for a handle of another platform, or when the window has none to give.
+#[cfg(feature = "raw-window-handle")]
+pub struct WindowOf<'a, W: HasWindowHandle + ?Sized>(pub &'a W);
+
+#[cfg(feature = "raw-window-handle")]
+impl<W: HasWindowHandle + ?Sized> HasRawHwnd for WindowOf<'_, W> {
+    fn raw_hwnd(&self) -> Option<Hwnd> {
+        match self.0.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(handle) => Hwnd::new(handle.hwnd.get()),
+            _ => None,
+        }
     }
 }
 
