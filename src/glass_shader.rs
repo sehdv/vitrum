@@ -211,6 +211,10 @@ mod selfcheck_relief_dispersion;
 mod selfcheck_soft_folds;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_compiled_widths.rs"]
+mod selfcheck_compiled_widths;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::blur::BlurPyramid;
