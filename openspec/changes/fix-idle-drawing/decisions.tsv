@@ -1,0 +1,3 @@
+time	what	why	evidence	result
+2026-12-31T05:24Z	Compare the picture instead of ignoring a changed area equal to the window	Ignoring it would miss a real change under the glass	real-window tests fail for that version	79 presents in 2 s before, none after
+2026-12-31T05:24Z	A comparison over 4 ms counts as a change	A missed change is worse than one extra draw	same_pixels timing: median 1.4 ms, worst 4.8 ms at 1920x1200	kept; tight under load
