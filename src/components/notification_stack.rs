@@ -114,6 +114,12 @@ impl GlassNotificationStack {
             .then_some(id)
     }
 
+    /// Ids of the live cards, top first, without those that are fading out.
+    #[must_use = "iterators are lazy"]
+    pub fn ids(&self) -> impl Iterator<Item = NotificationId> + '_ {
+        self.items.iter().filter(|i| !i.dismissing).map(|i| i.id)
+    }
+
     /// Up, Down, Home and End move the highlight; Delete and Escape dismiss the
     /// highlighted notification and return its [`NotificationId`].
     pub fn on_key(&mut self, key: KeyCode) -> Option<NotificationId> {
