@@ -1,6 +1,7 @@
 //! Interactive draggable two-pane glass split layout with a refractive divider handle lens.
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -66,6 +67,33 @@ impl GlassSplitPane {
         }
     }
 
+    /// Moves the divider: Left and Right by 0.01, `PageUp` and `PageDown` by 0.1, Home and
+    /// End to the limits. Returns `Some(new_ratio)` if it moved.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<f32> {
+        let next = match key {
+            KeyCode::Right => self.ratio + 0.01,
+            KeyCode::Left => self.ratio - 0.01,
+            KeyCode::PageUp => self.ratio + 0.1,
+            KeyCode::PageDown => self.ratio - 0.1,
+            KeyCode::Home => self.min_ratio,
+            KeyCode::End => self.max_ratio,
+            _ => return None,
+        };
+        // A pane without width cannot be split.
+        if self.bounds.width <= 0.0 {
+            return None;
+        }
+        // Summed steps miss the limits by rounding; snap within the pointer's tolerance.
+        let next = if next < self.min_ratio + 1e-4 {
+            self.min_ratio
+        } else if next > self.max_ratio - 1e-4 {
+            self.max_ratio
+        } else {
+            next
+        };
+        self.set_ratio(next)
+    }
+
     /// Advances divider glow spring by `dt_secs`. Returns `true` while animating.
     pub fn step(&mut self, dt_secs: f32) -> bool {
         self.handle_glow.step(dt_secs)
@@ -122,6 +150,10 @@ impl GlassSplitPane {
             return None;
         }
         let next = ((x - self.bounds.x) / self.bounds.width).clamp(self.min_ratio, self.max_ratio);
+        self.set_ratio(next)
+    }
+
+    fn set_ratio(&mut self, next: f32) -> Option<f32> {
         if (next - self.ratio).abs() > 1e-4 {
             self.ratio = next;
             Some(next)

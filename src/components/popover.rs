@@ -1,6 +1,7 @@
 //! Floating liquid-glass popover / context menu with a spring-sliding row highlight lens.
 
 use crate::components::{PointerEvent, UiRect};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::{Spring1D, SpringRect};
 
@@ -62,19 +63,7 @@ impl GlassPopover {
         match event {
             PointerEvent::Move { x, y } => {
                 let row = self.hit_row(x, y);
-                self.hovered = row;
-                if let Some(idx) = row {
-                    self.highlight.set_target(
-                        self.bounds.x + self.pad,
-                        self.bounds.y + self.pad + idx as f32 * self.row_height,
-                        (self.bounds.width - 2.0 * self.pad).max(1.0),
-                        self.row_height,
-                        8.0,
-                    );
-                    self.highlight_opacity.set_target(1.0);
-                } else {
-                    self.highlight_opacity.set_target(0.0);
-                }
+                self.hover(row);
                 None
             }
             PointerEvent::Down { x, y } => {
@@ -82,9 +71,7 @@ impl GlassPopover {
                     self.open = false;
                     Some(idx)
                 } else if !self.bounds.hit_test(x, y, 14.0) {
-                    self.open = false;
-                    self.hovered = None;
-                    self.highlight_opacity.set_target(0.0);
+                    self.dismiss();
                     None
                 } else {
                     None
@@ -97,6 +84,34 @@ impl GlassPopover {
             }
             PointerEvent::Up { .. } => None,
         }
+    }
+
+    /// Processes a key while open. Up, Down (wrapping), Home and End move the highlight,
+    /// Escape closes. Returns `Some(item_index)` when Enter or Space picks the highlighted row.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<usize> {
+        if !self.open {
+            return None;
+        }
+        let last = self.item_count - 1;
+        let row = match key {
+            KeyCode::Down => self.hovered.map_or(0, |i| (i + 1) % self.item_count),
+            KeyCode::Up => self.hovered.and_then(|i| i.checked_sub(1)).unwrap_or(last),
+            KeyCode::Home => 0,
+            KeyCode::End => last,
+            KeyCode::Enter | KeyCode::Space => {
+                self.open = self.hovered.is_none();
+                return self.hovered;
+            }
+            KeyCode::Escape => {
+                self.dismiss();
+                return None;
+            }
+            _ => return None,
+        };
+        if self.hovered != Some(row) {
+            self.hover(Some(row));
+        }
+        None
     }
 
     /// Advances highlight springs by `dt_secs`. Returns `true` while animating.
@@ -142,6 +157,27 @@ impl GlassPopover {
             rim_boost: 1.35,
             tint_rgba: [0.0, 0.0, 0.0, 0.0],
         })
+    }
+
+    fn hover(&mut self, row: Option<usize>) {
+        self.hovered = row;
+        if let Some(idx) = row {
+            self.highlight.set_target(
+                self.bounds.x + self.pad,
+                self.bounds.y + self.pad + idx as f32 * self.row_height,
+                (self.bounds.width - 2.0 * self.pad).max(1.0),
+                self.row_height,
+                8.0,
+            );
+            self.highlight_opacity.set_target(1.0);
+        } else {
+            self.highlight_opacity.set_target(0.0);
+        }
+    }
+
+    fn dismiss(&mut self) {
+        self.open = false;
+        self.hover(None);
     }
 
     fn hit_row(&self, x: f32, y: f32) -> Option<usize> {

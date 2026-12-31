@@ -1,5 +1,6 @@
 //! Segmented liquid-glass tab control with a spring-sliding refractive pill indicator.
 
+use crate::KeyCode;
 use crate::components::{PointerEvent, UiRect, finite_or};
 use crate::lens::LensSpec;
 use crate::spring::SpringRect;
@@ -71,6 +72,22 @@ impl GlassSegmentedTabs {
                 None
             }
         }
+    }
+
+    /// Moves the selection: Right/Down to the next tab and Left/Up to the
+    /// previous one (both wrap), Home/End to the first and last. Returns the
+    /// new index, or `None` when the selection does not change.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<usize> {
+        let last = self.tab_count - 1;
+        let index = match key {
+            KeyCode::Right | KeyCode::Down if self.selected == last => 0,
+            KeyCode::Right | KeyCode::Down => self.selected + 1,
+            KeyCode::Left | KeyCode::Up => self.selected.checked_sub(1).unwrap_or(last),
+            KeyCode::Home => 0,
+            KeyCode::End => last,
+            _ => return None,
+        };
+        self.select(index).then_some(index)
     }
 
     /// Advances the pill spring by `dt_secs`. Returns `true` while sliding.

@@ -2,6 +2,7 @@
 //! and magnifying scrub slider.
 
 use crate::components::{CardElevation, GlassButton, GlassCard, GlassSlider, PointerEvent, UiRect};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::shape::{DropShadow, GlassShape};
 
@@ -56,6 +57,20 @@ impl GlassMediaCard {
             return Some(MediaEvent::Seek(pos));
         }
         None
+    }
+
+    /// `Enter` and `Space` click play/pause; `Left`, `Right`, `Home`, `End` and the
+    /// page keys seek as on [`GlassSlider::on_key`]. Other keys do nothing.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<MediaEvent> {
+        match key {
+            // The slider also takes these; the card does not.
+            KeyCode::Up | KeyCode::Down => None,
+            _ if self.play_btn.on_key(key) => {
+                self.playing = !self.playing;
+                Some(MediaEvent::TogglePlay(self.playing))
+            }
+            _ => self.scrubber.on_key(key).map(MediaEvent::Seek),
+        }
     }
 
     /// Advances all child springs by `dt_secs`. Returns `true` while animating.
