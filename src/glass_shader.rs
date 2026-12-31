@@ -2,10 +2,13 @@
 
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_VIEWPORT, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
-    ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11VertexShader,
+    D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_WRITE, D3D11_SUBRESOURCE_DATA,
+    D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
+    ID3D11PixelShader, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
+    ID3D11VertexShader,
 };
 
+use crate::effects::GpuEffects;
 use crate::hlsl_sources::VITRUM_GLASS_PS_HLSL;
 use crate::lens::{GpuLens, MAX_LENSES};
 use crate::liquid::GpuLiquid;
@@ -148,6 +151,7 @@ pub(crate) struct GlassPipeline {
     ps: ID3D11PixelShader,
     sampler: ID3D11SamplerState,
     cbuffer: ID3D11Buffer,
+    effects: ID3D11Buffer,
 }
 
 impl GlassPipeline {
@@ -158,7 +162,17 @@ impl GlassPipeline {
             ps: create_pixel_shader(device, VITRUM_GLASS_PS_HLSL, "ps_glass")?,
             sampler: create_linear_clamp_sampler(device)?,
             cbuffer: create_constant_buffer::<GlassConstants>(device)?,
+            effects: create_effects_buffer(device)?,
         })
+    }
+
+    /// Uploads the effect values read by every later [`draw`](Self::draw).
+    pub(crate) fn set_effects(
+        &self,
+        context: &ID3D11DeviceContext,
+        effects: &GpuEffects,
+    ) -> Result<(), CaptureError> {
+        update_constant_buffer(context, &self.effects, effects)
     }
 
     /// Executes the single-pass glass composite into `rtv`.
@@ -191,6 +205,7 @@ impl GlassPipeline {
             context.VSSetShader(&self.vs, None);
             context.PSSetShader(&self.ps, None);
             context.PSSetConstantBuffers(0, Some(&[Some(self.cbuffer.clone())]));
+            context.PSSetConstantBuffers(1, Some(&[Some(self.effects.clone())]));
             context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
             context
                 .PSSetShaderResources(0, Some(&[Some(sharp_srv.clone()), Some(blur_srv.clone())]));
@@ -199,6 +214,28 @@ impl GlassPipeline {
         }
         Ok(())
     }
+}
+
+/// The effect buffer, holding the default from the start so that no draw reads it unwritten.
+fn create_effects_buffer(device: &ID3D11Device) -> Result<ID3D11Buffer, CaptureError> {
+    let value = GpuEffects::default();
+    let desc = D3D11_BUFFER_DESC {
+        ByteWidth: std::mem::size_of::<GpuEffects>() as u32,
+        Usage: D3D11_USAGE_DYNAMIC,
+        BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+        CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+        ..Default::default()
+    };
+    let initial = D3D11_SUBRESOURCE_DATA {
+        pSysMem: std::ptr::from_ref(&value).cast(),
+        ..Default::default()
+    };
+    let mut buffer = None;
+    // SAFETY: `desc` is valid for a dynamic constant buffer and `initial` points to
+    // `ByteWidth` bytes that live across the call.
+    unsafe { device.CreateBuffer(&desc, Some(&initial), Some(&mut buffer)) }
+        .map_err(|e| CaptureError::win("CreateBuffer(effects)", e))?;
+    buffer.ok_or(CaptureError::Unsupported("CreateBuffer returned null"))
 }
 
 #[cfg(test)]
@@ -224,6 +261,26 @@ mod selfcheck_relief_creases;
 #[cfg(test)]
 #[path = "tests/selfcheck_relief_dispersion.rs"]
 mod selfcheck_relief_dispersion;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_effect_buffer.rs"]
+mod selfcheck_effect_buffer;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_effect_film.rs"]
+mod selfcheck_effect_film;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_effect_caustics.rs"]
+mod selfcheck_effect_caustics;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_effect_grain.rs"]
+mod selfcheck_effect_grain;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_presence.rs"]
+mod selfcheck_presence;
 
 #[cfg(test)]
 mod tests {

@@ -12,6 +12,7 @@ use crate::blur::BlurPyramid;
 use crate::d3d::SrvCache;
 use crate::dcomp::DirectCompPresenter;
 use crate::dirty::{DEFAULT_BLUR_HALO_PX, dirty_regions_intersect_window, union_window_dirty_rect};
+use crate::effects::{EffectClock, GlassEffects, GpuEffects};
 use crate::frame_bounds::visible_window_bounds;
 use crate::glass_shader::{GlassConstants, GlassPipeline};
 use crate::gpu_timer::GpuTimer;
@@ -80,6 +81,11 @@ impl LiquidState {
         true
     }
 
+    /// Faded away and at rest, so nothing on the pane can be seen.
+    fn is_gone(&self) -> bool {
+        !self.is_animating() && self.presence.value <= 0.0
+    }
+
     fn is_animating(&self) -> bool {
         self.presence.value != self.presence.target || self.presence.velocity != 0.0
     }
@@ -101,6 +107,44 @@ impl LiquidState {
     }
 }
 
+/// The window's effects with their clock and the values the shader buffer
+/// holds, kept apart like [`LiquidState`].
+struct EffectState {
+    effects: GlassEffects,
+    clock: EffectClock,
+    written: GpuEffects,
+}
+
+impl EffectState {
+    fn new() -> Self {
+        Self {
+            effects: GlassEffects::default(),
+            clock: EffectClock::default(),
+            // A new pipeline's buffer holds the default.
+            written: GpuEffects::default(),
+        }
+    }
+
+    /// Returns `true` if anything changed.
+    fn set(&mut self, effects: GlassEffects) -> bool {
+        let effects = effects.sanitized();
+        let changed = self.effects != effects;
+        self.effects = effects;
+        changed
+    }
+
+    /// Returns `true` if a new picture is due. A glass that is `gone` keeps time
+    /// without one.
+    fn step(&mut self, dt_secs: f32, gone: bool) -> bool {
+        self.clock.step(self.effects, dt_secs) && !gone
+    }
+
+    /// The values to write before the next draw, if the buffer holds others.
+    fn pending_write(&self) -> Option<GpuEffects> {
+        Some(self.clock.gpu(self.effects)).filter(|v| *v != self.written)
+    }
+}
+
 /// Renders live liquid and frosted glass behind a single Win32 `HWND`.
 pub struct GlassRenderer {
     hwnd: Hwnd,
@@ -113,6 +157,7 @@ pub struct GlassRenderer {
     options: GlassOptions,
     lenses: LensBank,
     liquid: LiquidState,
+    effects: EffectState,
     backdrop_luma: f32,
     cursor_px: Option<[f32; 2]>,
     last_frame: Option<CapturedFrame>,
@@ -153,6 +198,7 @@ impl GlassRenderer {
             options,
             lenses: LensBank::new(),
             liquid: LiquidState::new(),
+            effects: EffectState::new(),
             backdrop_luma: 0.5,
             cursor_px: None,
             last_frame: None,
@@ -195,6 +241,13 @@ impl GlassRenderer {
     /// snaps to it while no frame has been drawn yet.
     pub fn set_liquid(&mut self, liquid: LiquidParams) {
         if self.liquid.set(liquid, !self.has_rendered_once) {
+            self.dirty = true;
+        }
+    }
+
+    /// Sets the window's effects. Moving ones redraw at their own slow pace.
+    pub fn set_effects(&mut self, effects: GlassEffects) {
+        if self.effects.set(effects) {
             self.dirty = true;
         }
     }
@@ -303,6 +356,9 @@ impl GlassRenderer {
         if self.liquid.step(dt) {
             self.dirty = true;
         }
+        if self.effects.step(dt, self.liquid.is_gone()) {
+            self.dirty = true;
+        }
         let win_rect = query_client_screen_rect(self.hwnd)?;
         let bounds_changed = self.last_window_rect != Some(win_rect);
 
@@ -405,6 +461,10 @@ impl GlassRenderer {
 
         let rtv = self.dcomp.backbuffer_rtv()?;
         self.dcomp.discard_backbuffer(&context);
+        if let Some(value) = self.effects.pending_write() {
+            self.glass.set_effects(&context, &value)?;
+            self.effects.written = value;
+        }
         self.glass.draw(
             &context,
             rtv,
@@ -478,6 +538,10 @@ fn query_client_screen_rect(hwnd: Hwnd) -> Result<ScreenRect, CaptureError> {
 #[cfg(test)]
 #[path = "tests/selfcheck_liquid_state.rs"]
 mod selfcheck_liquid_state;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_effect_state.rs"]
+mod selfcheck_effect_state;
 
 #[cfg(test)]
 mod tests {

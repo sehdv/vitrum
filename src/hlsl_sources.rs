@@ -107,6 +107,11 @@ cbuffer GlassConstants : register(b0) {
     GpuLens lenses[MAX_LENSES];
 };
 
+cbuffer EffectConstants : register(b1) {
+    float4 effect_film;  // x = strength, y = thickness in nm, z = variation, w = phase
+    float4 effect_light; // x = caustics, y = scale_px, z = grain frame
+};
+
 Texture2D    sharp_tex : register(t0);
 Texture2D    blur_tex  : register(t1);
 SamplerState lin_smp   : register(s0);
@@ -489,7 +494,41 @@ float3 draw_lens(
     return alpha >= 1.0 ? l_col : lerp(col, l_col, alpha);
 }
 
+// Water light at `q`, in cells: it lies on the borders between moving cells.
+float water_light(float2 q, float phase) {
+    const float T = 6.2831853;
+    // Bend the plane, so that the borders curve.
+    q += 0.12 * sin(T * float2(q.y * 0.55 + 0.13, q.x * 0.5 + 0.41) + float2(phase, -phase))
+        + 0.06 * sin(T * float2(q.y * 1.1 - q.x * 0.4, q.x * 1.2 + q.y * 0.3)
+            + float2(-2.0 * phase, 2.0 * phase));
+    // shortcut: 3 x 3 cells can miss a point two cells away, a rare step over 24 of 255 far out
+    // on panes beyond 4K at scale 140; loop 5 x 5 if one shows.
+    float2 base = floor(q);
+    float sum = 0.0;
+    float most = 0.0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            float2 cell = base + float2(x, y);
+            float3 h = relief_hash(cell).xyz;
+            // Whole turns per phase close the loop.
+            float turn = h.z < 0.5 ? phase : -phase;
+            float2 at = cell + 0.5 + 0.4 * sin(T * h.xy + turn + float2(0.0, 1.3));
+            float e = exp(-16.0 * distance(q, at));
+            sum += e;
+            most = max(most, e);
+        }
+    }
+    // 0 at a point, largest where several cells are equally near.
+    return pow(max(1.5 * (1.0 - most / sum), 0.0), 1.6);
+}
+
 float4 ps_glass(PsIn i) : SV_Target {
+    // Presence scales the whole effect; the pane's alpha stays.
+    float presence = liquid.w;
+    if (presence <= 0.0) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+
     float2 win_size = max(win_size_and_uv_min.xy, float2(1.0, 1.0));
     float2 inv_win = 1.0 / win_size;
     float2 px = i.uv * win_size;
@@ -506,7 +545,7 @@ float4 ps_glass(PsIn i) : SV_Target {
         float sd = sdf_box(sp, shape_rect.zw, pane_radius(sp), shape_params.y);
         float blur = max(shadow_params.y, 1.0);
         float t = max(sd, 0.0) / blur;
-        shadow_alpha = exp(-t * t * 2.5) * shadow_params.x * (1.0 - shape_alpha);
+        shadow_alpha = exp(-t * t * 2.5) * shadow_params.x * presence * (1.0 - shape_alpha);
     }
 
     if (shape_alpha <= 0.001 && shadow_alpha <= 0.001) {
@@ -518,13 +557,14 @@ float4 ps_glass(PsIn i) : SV_Target {
 
     if (shape_alpha > 0.001) {
         float2 n = sdf_normal(p, shape_rect.zw, radius, shape_params.y);
-        float frost = look_a.x;
-        float tint_alpha = look_a.y;
-        float refraction = look_a.z;
+        float frost = look_a.x * presence;
+        float tint_alpha = look_a.y * presence;
+        float refraction = look_a.z * presence;
         float dispersion = look_a.w;
-        float saturation = look_b.x;
-        float rim_light = look_b.y;
-        float grain = look_b.z;
+        // Exactly look_b.x at presence 1, which a lerp need not be.
+        float saturation = look_b.x * presence + (1.0 - presence);
+        float rim_light = look_b.y * presence;
+        float grain = look_b.z * presence;
         float light_weight = look_b.w;
 
         float2 relief = float2(0.0, 0.0);
@@ -532,15 +572,20 @@ float4 ps_glass(PsIn i) : SV_Target {
         [branch]
         if (surface.x > 0.5 && surface.z > 0.0) {
             float2 s = relief_slope(p);
-            relief = s * surface.z * min(surface.y * 0.5, 24.0);
+            relief = s * surface.z * min(surface.y * 0.5, 24.0) * presence;
             float3 key = normalize(float3(-0.48, -0.78, 0.40));
             float facing = saturate(dot(normalize(float3(-s * surface.z, 1.0)), key));
             // Less what flat glass gets, so only slopes change the shade.
             relief_light = 0.35 * rim_light * surface.z * (pow(facing, 8.0) - pow(key.z, 8.0));
         }
 
+        // The gradient frosts the pane only; lenses keep `frost`.
+        float pane_frost = frost;
+        if (any(frost_fade.zw != 0.0)) {
+            pane_frost *= smoothstep(0.0, 1.0, dot(i.uv - frost_fade.xy, frost_fade.zw));
+        }
         float3 col = shade_refract(
-            i.uv, inv_win, n, d, shape_params.z, frost, refraction, dispersion, relief
+            i.uv, inv_win, n, d, shape_params.z, pane_frost, refraction, dispersion, relief
         );
         float edge_t = saturate(1.0 + d / max(shape_params.z, 1.0));
         float ndotv = saturate(1.0 - edge_t * 0.78);
@@ -548,6 +593,30 @@ float4 ps_glass(PsIn i) : SV_Target {
         col = beer_lambert_absorb(col, tint_rgb_and_time.xyz, tint_alpha, edge_t);
         col = apply_saturation(col, saturation);
         col = lerp(col, tint_rgb_and_time.xyz, tint_alpha);
+
+        // Water light, around its mean of 0.104 over a large area.
+        [branch]
+        if (effect_light.x > 0.0) {
+            float s = effect_light.x * liquid.w;
+            float g = water_light(p / effect_light.y, effect_film.w) - 0.104;
+            col = saturate(col * (1.0 + 0.9 * s * g) + 0.10 * s * max(g, 0.0));
+        }
+
+        // Thin film: R = sin^2(2 pi n d cos_t / lambda) over a slowly varying thickness d.
+        [branch]
+        if (effect_film.x > 0.0) {
+            float ph = effect_film.w;
+            // Waves of 110, 170 and 250 px; whole multiples of the phase close the loop.
+            float wave = (sin(dot(p, float2(0.053675, 0.019536)) + ph)
+                + sin(dot(p, float2(-0.028313, 0.023757)) - 2.0 * ph)
+                + sin(dot(p, float2(-0.004364, -0.024751)) + 3.0 * ph)) / 3.0;
+            float nm = effect_film.y * (1.0 + effect_film.z * wave);
+            float sin_t = 0.9 * edge_t / 1.33;
+            float3 r = sin(6.2831853 * 1.33 * nm * sqrt(1.0 - sin_t * sin_t)
+                / float3(630.0, 532.0, 465.0));
+            float a = effect_film.x * liquid.w * (0.18 + 0.62 * edge_t * edge_t);
+            col = lerp(col, float3(0.75, 0.75, 0.75), a * r * r);
+        }
 
         // Directional top-left warm key + subtle bottom-right cool bounce rim + Schlick Fresnel.
         float rim_band = smoothstep(-2.2, 0.0, d) * smoothstep(0.8, -0.4, d);
@@ -563,13 +632,15 @@ float4 ps_glass(PsIn i) : SV_Target {
         // Interactive cursor specular sheen near the pointer.
         if (shape_params.w > 0.001) {
             float cdist = length(px - capture_uv_size.zw);
-            float sheen = exp(-(cdist * cdist) / (130.0 * 130.0)) * shape_params.w;
+            float sheen = exp(-(cdist * cdist) / (130.0 * 130.0)) * shape_params.w * presence;
             col = saturate(col + float3(1.0, 1.0, 1.0) * sheen * (0.09 + 0.25 * rim_band));
         }
 
         // Subtle zero-banding micro-grain for creamy frosted glass.
         if (grain > 0.001) {
-            float noise = (ign(px) - 0.5) * grain;
+            // shortcut: frame 0 keeps the finer `ign` texture, so one frame in 64 looks a little different.
+            float n = effect_light.z > 0.5 ? relief_hash(px + float2(0.0, 4099.0 * effect_light.z)).x : ign(px);
+            float noise = (n - 0.5) * grain;
             col = saturate(col + noise);
         }
 
@@ -626,7 +697,9 @@ float4 ps_glass(PsIn i) : SV_Target {
                 }
                 shade = max(shade, contact_shadow(v.dist, v.opacity));
             }
-            float alpha = max(lens_coverage(v.dist) * v.opacity, own_alpha);
+            // Scaled here, so the merged outline does not depend on presence.
+            float alpha = max(lens_coverage(v.dist) * v.opacity, own_alpha) * presence;
+            shade *= presence;
 
             // Soft lens contact shadow on base glass.
             col *= (1.0 - shade * (1.0 - alpha));
