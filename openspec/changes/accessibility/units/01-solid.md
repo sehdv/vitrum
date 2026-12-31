@@ -1,4 +1,4 @@
-Goal: Make panes fully solid when transparency is off or high contrast is on
+Goal: Decide when a pane must be solid and in which colour
 Owns: src/system_prefs.rs, tests/selfcheck_solid_prefs.rs
 Worktree: C:\Users\vsehd\GitHub\vitrum-wt\feat-accessibility
 Read first: openspec/changes/accessibility/design.md and the matching file under specs/.
@@ -6,21 +6,19 @@ Do not touch: committed selfcheck_ tests, other production files. In src/lib.rs,
 Stop rule: report a wrong or unclear spec instead of guessing.
 
 ## Facts
-- effective_look_for_prefs (src/system_prefs.rs:140) returns tint clamped to 0.88..1.0 with frost 0, so up to 12 % of the sharp backdrop shows.
-- tests/selfcheck_look_surface.rs and the inline tests expect frost, refraction and dispersion 0 and a tint of at least 0.88. They stay as they are.
-- Offscreen GPU tests of the shader: see src/tests/selfcheck_relief.rs for the pattern.
+- At tint 1.0 the look still lets 32 to 52 % of the backdrop through (src/look.rs:455), and lenses sample the backdrop again (src/hlsl_sources.rs:479). A look alone cannot be solid. The shader gets a solid backdrop colour in unit 01b; this unit only decides the colour.
+- tests/selfcheck_look_surface.rs locks effective_look_for_prefs and the literals of SystemGlassPrefs. Both stay as they are.
+
+## Produces (exported in src/lib.rs)
+- `query_window_rgb() -> [f32; 3]`: GetSysColor(COLOR_WINDOW), 0x00BBGGRR, as sRGB display values 0..1.
+- `solid_backdrop_for_prefs(look: LookParams, prefs: SystemGlassPrefs, window_rgb: [f32; 3]) -> Option<[f32; 3]>`
 
 ## Behaviour
-- high_contrast or !transparency_enabled: tint is 1.0, the rest as today.
-- high_contrast: tint_color is the system's window colour and tone fits it (light above half luminance, dark below). SystemGlassPrefs gets a public field `window_rgb: [f32; 3]` for it, read with GetSysColor(COLOR_WINDOW); COLORREF is 0x00BBGGRR. Default: black. Check what colour space tint_color uses and match it.
-- Transparency off without high contrast keeps the look's own tint_color.
-- Neither: only the tone is resolved, as today.
-- Adding a public field breaks struct literals without ..Default::default(): fix the calls in tests that have none, report them.
+- High contrast on: Some(window_rgb). It wins over transparency off.
+- Transparency off: Some(colour of the look): its tint_color if it has one, else the base colour its resolved tone uses in src/look.rs. Do not repeat constants from look.rs; if they are not reachable, report it.
+- Neither: None.
+- The result is always finite and within 0..1.
+- effective_look_for_prefs keeps its results, bit for bit.
 
-## Tests the lead insists on
-- Every preset times the four combinations of the two settings.
-- The spec's checkerboard scenario on the GPU, every preset, in the middle of the pane: all pixels equal within 1/255. If the shader lets something through at tint 1.0, report BLOCKED with the numbers; the shader is not yours.
-- High contrast with white, black and a coloured window colour.
-
-Check: `cargo test -p vitrum --test selfcheck_solid_prefs` and `cargo test -p vitrum --lib system_prefs::`. If the GPU test needs crate-private items, put it in src/tests/ like selfcheck_relief.rs and name the command.
-Expected size: about 15 lines plus tests.
+Check: `cargo test -p vitrum --test selfcheck_solid_prefs` and `cargo test -p vitrum --lib system_prefs::`
+Expected size: about 30 lines plus tests.

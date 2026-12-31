@@ -10,6 +10,7 @@ keywords = ["windows", "glass", "directcomposition", "blur", "d3d11"]
 categories = ["gui", "os::windows-apis", "rendering"]
 
 [dependencies]
+accesskit = "0.25.2"
 log = "0.4"
 windows-collections = "0.3"
 windows-core = "0.62"
@@ -46,6 +47,7 @@ features = [
 ]
 
 [dev-dependencies]
+accesskit_consumer = "0.39.3"
 env_logger = "0.11"
 
 [build-dependencies.windows]
