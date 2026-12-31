@@ -18,7 +18,7 @@ use crate::d3d::SrvCache;
 use crate::dcomp::DirectCompPresenter;
 use crate::dirty::{DEFAULT_BLUR_HALO_PX, dirty_regions_intersect_window, union_window_dirty_rect};
 use crate::frame_bounds::visible_window_bounds;
-use crate::glass_shader::{GlassConstants, GlassPipeline};
+use crate::glass_shader::{GlassConstants, GlassOutline, GlassPipeline};
 use crate::gpu_timer::GpuTimer;
 use crate::lens::{LensBank, LensSpec};
 use crate::liquid::{GpuLiquid, LiquidParams};
@@ -262,6 +262,7 @@ pub struct GlassRenderer {
     lenses: LensBank,
     liquid: LiquidState,
     solid: SolidBackdrop,
+    outline: GlassOutline,
     backdrop_luma: f32,
     cursor_px: Option<[f32; 2]>,
     last_frame: Option<CapturedFrame>,
@@ -303,6 +304,7 @@ impl GlassRenderer {
             lenses: LensBank::new(),
             liquid: LiquidState::new(),
             solid: SolidBackdrop::default(),
+            outline: GlassOutline::default(),
             backdrop_luma: 0.5,
             cursor_px: None,
             last_frame: None,
@@ -353,6 +355,15 @@ impl GlassRenderer {
     /// again with `None`.
     pub fn set_solid_backdrop(&mut self, rgb: Option<[f32; 3]>) {
         if self.solid.set(rgb) {
+            self.dirty = true;
+        }
+    }
+
+    /// Sets the solid outline along the pane's edge; a new renderer has none.
+    pub(crate) fn set_outline(&mut self, outline: GlassOutline) {
+        if self.outline != outline {
+            self.outline = outline;
+            self.glass.set_outline(outline);
             self.dirty = true;
         }
     }
@@ -651,6 +662,10 @@ mod selfcheck_liquid_state;
 #[cfg(test)]
 #[path = "tests/selfcheck_finish_motion.rs"]
 mod selfcheck_finish_motion;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_outline_renderer.rs"]
+mod selfcheck_outline_renderer;
 
 #[cfg(test)]
 mod tests {

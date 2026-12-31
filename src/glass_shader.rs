@@ -44,7 +44,7 @@ const FLAT_SURFACE: [f32; 4] = [0.0, 24.0, 0.0, 0.0];
 
 /// The solid outline along the pane's edge; the default draws none.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct GlassOutline {
     /// Colour, then the width in px.
     rgbw: [f32; 4],
