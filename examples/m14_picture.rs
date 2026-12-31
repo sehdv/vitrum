@@ -10,23 +10,25 @@ use vitrum::{
     BackdropArea, BackdropImage, CaptureError, GlassOptions, GlassRenderer, GlassShape, Hwnd,
     WindowCornerPref, cover_rect, query_window_monitor, set_window_corner_preference,
 };
-use windows::Win32::Foundation::{COLORREF, HMODULE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
     D3D11_TEXTURE2D_DESC, D3D11CreateDevice, ID3D11DeviceContext, ID3D11Texture2D,
 };
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, UpdateWindow};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 const SCENES: [&str; 3] = ["picture", "wallpaper", "texture"];
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 400;
+const CLASS: PCWSTR = w!("VitrumM14Picture");
 /// One step of the moving pattern, about 30 a second.
 const STEP: Duration = Duration::from_millis(33);
 
@@ -115,9 +117,34 @@ fn wallpaper_area(
     Ok(BackdropArea::Screen(area))
 }
 
+/// A hidden window of the registered class, with rounded corners.
+fn create_window(x: i32, y: i32, width: i32, height: i32) -> windows::core::Result<HWND> {
+    // SAFETY: a class registered by `main`, with no pointers passed. No title bar; no
+    // WS_EX_NOREDIRECTIONBITMAP, which would leave no background.
+    let window = unsafe {
+        CreateWindowExW(
+            Default::default(),
+            CLASS,
+            w!("Vitrum backdrops"),
+            WS_POPUP,
+            x,
+            y,
+            width,
+            height,
+            None,
+            None,
+            None,
+            None,
+        )?
+    };
+    // Windows before 11 has no rounded corners to ask for; square ones are fine there.
+    let _ = set_window_corner_preference(Hwnd(window.0 as isize), WindowCornerPref::Round);
+    Ok(window)
+}
+
 /// Shows one scene for `hold`. Returns `false` when the window was closed.
 fn show(
-    window: HWND,
+    window: &mut HWND,
     scene: &str,
     hold: Duration,
     backdrops: &Backdrops,
@@ -150,14 +177,45 @@ fn show(
             None => current.insert(GlassRenderer::attach_image(hwnd, image, area, options)?),
         },
         None => {
-            // A window holds one composition target, so the old renderer goes first.
-            drop(current.take());
-            current.insert(GlassRenderer::attach_texture(
-                hwnd,
-                &backdrops.texture,
-                BackdropArea::Window,
-                options,
-            )?)
+            let attach = |hwnd| {
+                GlassRenderer::attach_texture(
+                    hwnd,
+                    &backdrops.texture,
+                    BackdropArea::Window,
+                    options,
+                )
+            };
+            match current.take() {
+                None => current.insert(attach(hwnd)?),
+                // A window holds one composition target and a new renderer takes a while:
+                // it draws into a hidden twin, so that the picture stays up until then.
+                Some(old) => {
+                    let mut rect = RECT::default();
+                    // shortcut: a window minimised right now puts the twin off screen; take
+                    // the restored place (GetWindowPlacement) in a real app.
+                    // SAFETY: a plain query into a live local.
+                    unsafe { GetWindowRect(*window, &mut rect)? };
+                    let twin = create_window(
+                        rect.left,
+                        rect.top,
+                        rect.right - rect.left,
+                        rect.bottom - rect.top,
+                    )?;
+                    let mut renderer = attach(Hwnd(twin.0 as isize))?;
+                    renderer.render_frame(None)?;
+                    // SAFETY: windows of this thread. The old one is only hidden, because
+                    // destroying it would end the program; a close the user has asked of
+                    // it is still in the queue, and ends the program from there.
+                    unsafe {
+                        let _ = ShowWindow(twin, SW_SHOW);
+                        let _ = DwmFlush();
+                        let _ = ShowWindow(*window, SW_HIDE);
+                    }
+                    drop(old);
+                    *window = twin;
+                    current.insert(renderer)
+                }
+            }
         }
     };
 
@@ -174,7 +232,7 @@ fn show(
             unsafe { DispatchMessageW(&message) };
         }
         // SAFETY: a plain query; the handle may be gone, which reads as not minimised.
-        if !unsafe { IsIconic(window) }.as_bool() && unsafe { IsWindow(Some(window)) }.as_bool() {
+        if !unsafe { IsIconic(*window) }.as_bool() && unsafe { IsWindow(Some(*window)) }.as_bool() {
             if scene == "texture" {
                 shift += 4;
                 draw(&backdrops.context, &backdrops.texture, shift);
@@ -224,35 +282,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     // SAFETY: the class name and procedure live as long as the program.
-    let window = unsafe {
+    unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let class = WNDCLASSW {
             lpfnWndProc: Some(procedure),
-            lpszClassName: w!("VitrumM14Picture"),
+            lpszClassName: CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             // Dark, to suit the glass where no frame covers it yet.
             hbrBackground: CreateSolidBrush(COLORREF(0x002C_2220)),
             ..Default::default()
         };
         RegisterClassW(&class);
-        // No title bar; no WS_EX_NOREDIRECTIONBITMAP, which would leave no background.
-        CreateWindowExW(
-            Default::default(),
-            class.lpszClassName,
-            w!("Vitrum backdrops"),
-            WS_POPUP,
-            200,
-            150,
-            WIDTH as i32,
-            HEIGHT as i32,
-            None,
-            None,
-            None,
-            None,
-        )?
-    };
-    // Windows before 11 has no rounded corners to ask for; square ones are fine there.
-    let _ = set_window_corner_preference(Hwnd(window.0 as isize), WindowCornerPref::Round);
+    }
+    let mut window = create_window(200, 150, WIDTH as i32, HEIGHT as i32)?;
     // SAFETY: a window of this thread; paints the background before the first scene.
     unsafe {
         let _ = ShowWindow(window, SW_SHOW);
@@ -261,12 +303,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut renderer = None;
     for scene in scenes {
-        match show(window, scene, hold, &backdrops, &mut renderer) {
+        match show(&mut window, scene, hold, &backdrops, &mut renderer) {
             Ok(true) => {}
             Ok(false) => break,
             Err(err) if *scene == "wallpaper" => println!("wallpaper: cannot be shown, {err}"),
             Err(err) => return Err(err),
         }
+    }
+    // Hidden first: a dropped renderer would leave the bare window on screen.
+    // SAFETY: a window of this thread; a closed one is refused.
+    unsafe {
+        let _ = ShowWindow(window, SW_HIDE);
     }
     Ok(())
 }
