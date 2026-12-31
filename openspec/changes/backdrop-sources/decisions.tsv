@@ -1,3 +1,5 @@
 time	what	why	evidence	result
 2026-12-30	A still source hands out CapturedFrame	render_frame needs only texture, size, area and changed areas	src/renderer.rs:310-366	planned
 2026-12-30	No new crate for pictures	Windows decodes them itself	WIC, SPI_GETDESKWALLPAPER	planned
+2026-12-31	Texture window is shown before the old one is hidden	A dark frame was seen at the change	examples/m14_picture.rs	screen check open
+2026-12-31	Engine tests moved to src/tests/engine.rs	engine.rs passed the limit of 1500 lines	scripts/lint-quality.mjs	same test names before and after
