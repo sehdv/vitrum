@@ -15,6 +15,6 @@
 
 ## 3. Finish
 - [x] 3.1 High-contrast outline in the shader (units/13-outline-shader.md)
-- [ ] 3.1b The engine switches it on in high contrast (units/14-outline-engine.md)
+- [x] 3.1b The engine switches it on in high contrast (units/14-outline-engine.md)
 - [x] 3.2 README
 - [x] 3.3 A real window read by a UI Automation client
