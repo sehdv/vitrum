@@ -34,6 +34,9 @@ impl GlassTooltip {
         viewport: UiRect,
         gap: f32,
     ) {
+        // The fields are public: clean them, or a NaN reaches `clamp` as a bound and panics.
+        let [anchor, viewport] =
+            [anchor, viewport].map(|r| UiRect::new(r.x, r.y, r.width, r.height));
         let w = finite_or(tooltip_w, 80.0).max(16.0);
         let h = finite_or(tooltip_h, 28.0).max(16.0);
         let gap = finite_or(gap, 8.0).max(0.0);
