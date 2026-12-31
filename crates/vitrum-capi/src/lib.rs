@@ -9,7 +9,9 @@ use std::ptr;
 
 use vitrum::{GlassEngine, GlassOptions, GlassPreset, Hwnd, LookParams, WindowStatus};
 
+mod extras;
 mod looks;
+pub use extras::*;
 pub use looks::*;
 
 /// The result of a call. Anything but `Ok` means the call did nothing.

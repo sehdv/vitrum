@@ -19,6 +19,44 @@ namespace Vitrum
 
 
         /// <summary>
+        ///  Writes the default liquid glass: nothing joins and the whole pane is frosted.
+        ///
+        ///  # Safety
+        ///  `out` is null or valid for writing `size` bytes (or one `VitrumLiquid`, if that is less).
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "vitrum_liquid_init", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern VitrumResult vitrum_liquid_init(VitrumLiquid* @out, uint size);
+
+        /// <summary>
+        ///  Writes the default effects: all off.
+        ///
+        ///  # Safety
+        ///  `out` is null or valid for writing `size` bytes (or one `VitrumEffects`, if that is less).
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "vitrum_effects_init", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern VitrumResult vitrum_effects_init(VitrumEffects* @out, uint size);
+
+        /// <summary>
+        ///  Sets the liquid glass of a window.
+        ///
+        ///  # Safety
+        ///  `engine` is null or a live engine; `liquid` is null or valid for reading the number of
+        ///  bytes its `size` says.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "vitrum_set_liquid", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern VitrumResult vitrum_set_liquid(VitrumEngine* engine, void* hwnd, VitrumLiquid* liquid);
+
+        /// <summary>
+        ///  Sets the effects of a window, kept until it is detached.
+        ///
+        ///  # Safety
+        ///  `engine` is null or a live engine; `effects` is null or valid for reading the number of
+        ///  bytes its `size` says.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "vitrum_set_effects", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern VitrumResult vitrum_set_effects(VitrumEngine* engine, void* hwnd, VitrumEffects* effects);
+
+        /// <summary>
         ///  The version of this interface.
         ///
         ///  # Safety
@@ -170,7 +208,8 @@ namespace Vitrum
         ///  Changes the look of all windows, smoothly if `animate` is not 0.
         ///
         ///  # Safety
-        ///  `engine` is null or a live engine; `look` is as in [`read_look`].
+        ///  `engine` is null or a live engine; `look` is null or valid for reading the number of
+        ///  bytes its `size` says.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "vitrum_set_look", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern VitrumResult vitrum_set_look(VitrumEngine* engine, VitrumLook* look, uint animate);
@@ -179,7 +218,8 @@ namespace Vitrum
         ///  Attaches glass to a window with its own look, shape and shadow.
         ///
         ///  # Safety
-        ///  `engine` is null or a live engine; `options` is as in [`read_options`].
+        ///  `engine` is null or a live engine; `options` is null or valid for reading the
+        ///  number of bytes its `size` says, and so are its `look` and `shape`.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "vitrum_attach_with", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern VitrumResult vitrum_attach_with(VitrumEngine* engine, void* hwnd, VitrumOptions* options);
@@ -188,7 +228,8 @@ namespace Vitrum
         ///  Changes all options of an attached window.
         ///
         ///  # Safety
-        ///  `engine` is null or a live engine; `options` is as in [`read_options`].
+        ///  `engine` is null or a live engine; `options` is null or valid for reading the
+        ///  number of bytes its `size` says, and so are its `look` and `shape`.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "vitrum_set_window_options", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern VitrumResult vitrum_set_window_options(VitrumEngine* engine, void* hwnd, VitrumOptions* options);
@@ -198,12 +239,96 @@ namespace Vitrum
         ///  smoothly if `animate` is not 0, else at once.
         ///
         ///  # Safety
-        ///  `engine` is null or a live engine; `lens` is as in [`read_lens`].
+        ///  `engine` is null or a live engine; `lens` is null or valid for reading the number of
+        ///  bytes its `size` says.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "vitrum_set_lens", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern VitrumResult vitrum_set_lens(VitrumEngine* engine, void* hwnd, uint slot, VitrumLens* lens, uint animate);
 
 
+    }
+
+    /// <summary>
+    ///  The liquid glass of one window.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal unsafe partial struct VitrumLiquid
+    {
+        public uint size;
+        /// <summary>
+        ///  Distance in px below which lenses join, up to 64; 0 is off.
+        /// </summary>
+        public float merge_px;
+        /// <summary>
+        ///  Lens slots that may join: bit `n` is slot `n`. 0xFFFF is all slots; a larger value
+        ///  is out of range.
+        /// </summary>
+        public uint merge_slots;
+        /// <summary>
+        ///  Lens corner power, 2 to 8; 2 is circular.
+        /// </summary>
+        public float lens_corner_power;
+        /// <summary>
+        ///  Not 0: use `corner_radii` instead of the shape's own radius.
+        /// </summary>
+        public uint has_corner_radii;
+        /// <summary>
+        ///  Pane radii in px: top left, top right, bottom right, bottom left.
+        /// </summary>
+        public fixed float corner_radii[4];
+        /// <summary>
+        ///  Not 0: fade the frost from `frost_start` to `frost_end`; 0 frosts the whole pane.
+        /// </summary>
+        public uint has_frost_fade;
+        /// <summary>
+        ///  The point without frost, in window fractions (0 to 1).
+        /// </summary>
+        public fixed float frost_start[2];
+        /// <summary>
+        ///  The point with the look's full frost, in window fractions.
+        /// </summary>
+        public fixed float frost_end[2];
+        /// <summary>
+        ///  Strength of the whole effect, 0 to 1.
+        /// </summary>
+        public float presence;
+    }
+
+    /// <summary>
+    ///  The effects of one window that change by themselves: thin film, water light, grain.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal unsafe partial struct VitrumEffects
+    {
+        public uint size;
+        /// <summary>
+        ///  Thin film strength, 0 to 1.
+        /// </summary>
+        public float film;
+        /// <summary>
+        ///  Mean film thickness, 80 to 1200 nm.
+        /// </summary>
+        public float film_nm;
+        /// <summary>
+        ///  How much the thickness varies over the pane, 0 to 1.
+        /// </summary>
+        public float film_variation;
+        /// <summary>
+        ///  Water light strength, 0 to 1.
+        /// </summary>
+        public float caustics;
+        /// <summary>
+        ///  Size of the water light pattern, 24 to 800 px.
+        /// </summary>
+        public float caustic_scale_px;
+        /// <summary>
+        ///  Not 0: the grain changes over time.
+        /// </summary>
+        public uint grain_motion;
+        /// <summary>
+        ///  Speed of film and water light, 0 to 4; 0 is still.
+        /// </summary>
+        public float speed;
     }
 
     /// <summary>
@@ -215,7 +340,7 @@ namespace Vitrum
     }
 
     /// <summary>
-    ///  The optical values of the glass, as `LookParams`.
+    ///  The optical values of the glass.
     /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     internal unsafe partial struct VitrumLook
@@ -269,7 +394,7 @@ namespace Vitrum
     }
 
     /// <summary>
-    ///  A floating lens, as `LensSpec`.
+    ///  A floating lens.
     /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     internal unsafe partial struct VitrumLens

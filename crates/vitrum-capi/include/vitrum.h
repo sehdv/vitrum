@@ -179,7 +179,86 @@ typedef uint32_t VitrumQuality;
 typedef struct VitrumEngine VitrumEngine;
 
 /**
- * The optical values of the glass, as `LookParams`.
+ * The liquid glass of one window.
+ */
+typedef struct VitrumLiquid {
+  uint32_t size;
+  /**
+   * Distance in px below which lenses join, up to 64; 0 is off.
+   */
+  float merge_px;
+  /**
+   * Lens slots that may join: bit `n` is slot `n`. 0xFFFF is all slots; a larger value
+   * is out of range.
+   */
+  uint32_t merge_slots;
+  /**
+   * Lens corner power, 2 to 8; 2 is circular.
+   */
+  float lens_corner_power;
+  /**
+   * Not 0: use `corner_radii` instead of the shape's own radius.
+   */
+  uint32_t has_corner_radii;
+  /**
+   * Pane radii in px: top left, top right, bottom right, bottom left.
+   */
+  float corner_radii[4];
+  /**
+   * Not 0: fade the frost from `frost_start` to `frost_end`; 0 frosts the whole pane.
+   */
+  uint32_t has_frost_fade;
+  /**
+   * The point without frost, in window fractions (0 to 1).
+   */
+  float frost_start[2];
+  /**
+   * The point with the look's full frost, in window fractions.
+   */
+  float frost_end[2];
+  /**
+   * Strength of the whole effect, 0 to 1.
+   */
+  float presence;
+} VitrumLiquid;
+
+/**
+ * The effects of one window that change by themselves: thin film, water light, grain.
+ */
+typedef struct VitrumEffects {
+  uint32_t size;
+  /**
+   * Thin film strength, 0 to 1.
+   */
+  float film;
+  /**
+   * Mean film thickness, 80 to 1200 nm.
+   */
+  float film_nm;
+  /**
+   * How much the thickness varies over the pane, 0 to 1.
+   */
+  float film_variation;
+  /**
+   * Water light strength, 0 to 1.
+   */
+  float caustics;
+  /**
+   * Size of the water light pattern, 24 to 800 px.
+   */
+  float caustic_scale_px;
+  /**
+   * Not 0: the grain changes over time.
+   */
+  uint32_t grain_motion;
+  /**
+   * Speed of film and water light, 0 to 4; 0 is still.
+   */
+  float speed;
+} VitrumEffects;
+
+/**
+ * The optical values of the glass.
  */
 typedef struct VitrumLook {
   uint32_t size;
@@ -229,7 +308,7 @@ typedef struct VitrumShape {
 } VitrumShape;
 
 /**
- * A floating lens, as `LensSpec`.
+ * A floating lens.
  */
 typedef struct VitrumLens {
   uint32_t size;
@@ -365,6 +444,44 @@ uint32_t vitrum_preset_count(void);
 const char *vitrum_preset_name(uint32_t index);
 
 /**
+ * Writes the default liquid glass: nothing joins and the whole pane is frosted.
+ *
+ * # Safety
+ * `out` is null or valid for writing `size` bytes (or one `VitrumLiquid`, if that is less).
+ */
+VitrumResult vitrum_liquid_init(struct VitrumLiquid *out, uint32_t size);
+
+/**
+ * Writes the default effects: all off.
+ *
+ * # Safety
+ * `out` is null or valid for writing `size` bytes (or one `VitrumEffects`, if that is less).
+ */
+VitrumResult vitrum_effects_init(struct VitrumEffects *out, uint32_t size);
+
+/**
+ * Sets the liquid glass of a window.
+ *
+ * # Safety
+ * `engine` is null or a live engine; `liquid` is null or valid for reading the number of
+ * bytes its `size` says.
+ */
+VitrumResult vitrum_set_liquid(struct VitrumEngine *engine,
+                               void *hwnd,
+                               const struct VitrumLiquid *liquid);
+
+/**
+ * Sets the effects of a window, kept until it is detached.
+ *
+ * # Safety
+ * `engine` is null or a live engine; `effects` is null or valid for reading the number of
+ * bytes its `size` says.
+ */
+VitrumResult vitrum_set_effects(struct VitrumEngine *engine,
+                                void *hwnd,
+                                const struct VitrumEffects *effects);
+
+/**
  * Writes the default look.
  *
  * # Safety
@@ -409,7 +526,8 @@ VitrumResult vitrum_options_init(struct VitrumOptions *out, uint32_t size);
  * Changes the look of all windows, smoothly if `animate` is not 0.
  *
  * # Safety
- * `engine` is null or a live engine; `look` is as in [`read_look`].
+ * `engine` is null or a live engine; `look` is null or valid for reading the number of
+ * bytes its `size` says.
  */
 VitrumResult vitrum_set_look(struct VitrumEngine *engine,
                              const struct VitrumLook *look,
@@ -419,7 +537,8 @@ VitrumResult vitrum_set_look(struct VitrumEngine *engine,
  * Attaches glass to a window with its own look, shape and shadow.
  *
  * # Safety
- * `engine` is null or a live engine; `options` is as in [`read_options`].
+ * `engine` is null or a live engine; `options` is null or valid for reading the
+ * number of bytes its `size` says, and so are its `look` and `shape`.
  */
 VitrumResult vitrum_attach_with(struct VitrumEngine *engine,
                                 void *hwnd,
@@ -429,7 +548,8 @@ VitrumResult vitrum_attach_with(struct VitrumEngine *engine,
  * Changes all options of an attached window.
  *
  * # Safety
- * `engine` is null or a live engine; `options` is as in [`read_options`].
+ * `engine` is null or a live engine; `options` is null or valid for reading the
+ * number of bytes its `size` says, and so are its `look` and `shape`.
  */
 VitrumResult vitrum_set_window_options(struct VitrumEngine *engine,
                                        void *hwnd,
@@ -440,7 +560,8 @@ VitrumResult vitrum_set_window_options(struct VitrumEngine *engine,
  * smoothly if `animate` is not 0, else at once.
  *
  * # Safety
- * `engine` is null or a live engine; `lens` is as in [`read_lens`].
+ * `engine` is null or a live engine; `lens` is null or valid for reading the number of
+ * bytes its `size` says.
  */
 VitrumResult vitrum_set_lens(struct VitrumEngine *engine,
                              void *hwnd,

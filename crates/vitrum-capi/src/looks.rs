@@ -60,7 +60,7 @@ pub enum VitrumQuality {
     Ultra = 2,
 }
 
-/// The optical values of the glass, as `LookParams`.
+/// The optical values of the glass.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct VitrumLook {
@@ -100,7 +100,7 @@ pub struct VitrumShape {
     pub squircle_power: f32,
 }
 
-/// A floating lens, as `LensSpec`.
+/// A floating lens.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct VitrumLens {
@@ -209,7 +209,7 @@ fn default_options() -> VitrumOptions {
 /// `T` is one of the structs above (`size` first, no padding, any bytes valid), `pointers`
 /// holds the offsets of its pointer fields, every other field is made of 4-byte values, and
 /// `from` is null or valid for reading the number of bytes its `size` says.
-unsafe fn read_sized<T>(
+pub(crate) unsafe fn read_sized<T>(
     from: *const T,
     mut value: T,
     pointers: &[usize],
@@ -240,7 +240,7 @@ unsafe fn read_sized<T>(
 /// # Safety
 /// `T` is one of the structs above, and `out` is null or valid for writing `size` bytes, or
 /// the whole of `T` if that is less.
-unsafe fn write_sized<T>(out: *mut T, mut value: T, size: u32) -> VitrumResult {
+pub(crate) unsafe fn write_sized<T>(out: *mut T, mut value: T, size: u32) -> VitrumResult {
     if out.is_null() {
         return VitrumResult::Null;
     }
@@ -447,7 +447,8 @@ pub unsafe extern "C" fn vitrum_options_init(out: *mut VitrumOptions, size: u32)
 /// Changes the look of all windows, smoothly if `animate` is not 0.
 ///
 /// # Safety
-/// `engine` is null or a live engine; `look` is as in [`read_look`].
+/// `engine` is null or a live engine; `look` is null or valid for reading the number of
+/// bytes its `size` says.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vitrum_set_look(
     engine: *mut VitrumEngine,
@@ -473,7 +474,8 @@ pub unsafe extern "C" fn vitrum_set_look(
 /// Attaches glass to a window with its own look, shape and shadow.
 ///
 /// # Safety
-/// `engine` is null or a live engine; `options` is as in [`read_options`].
+/// `engine` is null or a live engine; `options` is null or valid for reading the
+/// number of bytes its `size` says, and so are its `look` and `shape`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vitrum_attach_with(
     engine: *mut VitrumEngine,
@@ -495,7 +497,8 @@ pub unsafe extern "C" fn vitrum_attach_with(
 /// Changes all options of an attached window.
 ///
 /// # Safety
-/// `engine` is null or a live engine; `options` is as in [`read_options`].
+/// `engine` is null or a live engine; `options` is null or valid for reading the
+/// number of bytes its `size` says, and so are its `look` and `shape`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vitrum_set_window_options(
     engine: *mut VitrumEngine,
@@ -518,7 +521,8 @@ pub unsafe extern "C" fn vitrum_set_window_options(
 /// smoothly if `animate` is not 0, else at once.
 ///
 /// # Safety
-/// `engine` is null or a live engine; `lens` is as in [`read_lens`].
+/// `engine` is null or a live engine; `lens` is null or valid for reading the number of
+/// bytes its `size` says.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vitrum_set_lens(
     engine: *mut VitrumEngine,
