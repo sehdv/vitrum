@@ -8,7 +8,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::effects::GlassEffects;
-use crate::lens::LensSpec;
+use crate::lens::{LensSpec, MAX_LENSES};
 use crate::liquid::LiquidParams;
 use crate::look::{GlassPreset, LookParams};
 use crate::luma::{BackdropReading, BackdropTracker};
@@ -213,6 +213,8 @@ struct ManagedWindow {
     options: GlassOptions,
     liquid: LiquidParams,
     effects: GlassEffects,
+    /// The wanted lens of every slot, kept for the renderers still to come.
+    lenses: [Option<LensSpec>; MAX_LENSES],
     tracker: BackdropTracker,
     monitor: MonitorTracker,
     recovery: RecoveryBackoff,
@@ -339,7 +341,7 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
             {
                 // Drop the existing DirectComposition lower target before re-attaching.
                 win.renderer = None;
-                match attach_renderer(hwnd, win.options, win.liquid, win.effects) {
+                match attach_renderer(hwnd, win.options, win.liquid, win.effects, &win.lenses) {
                     Ok(reattached) => {
                         win.renderer = Some(reattached);
                         win.waiting_since = None;
@@ -361,7 +363,7 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                 }
                 // Drop any previous renderer so its DirectComposition target is freed first.
                 win.renderer = None;
-                match attach_renderer(hwnd, win.options, win.liquid, win.effects) {
+                match attach_renderer(hwnd, win.options, win.liquid, win.effects, &win.lenses) {
                     Ok(reattached) => {
                         #[cfg(test)]
                         tests::count_rebuild(hwnd);
@@ -441,6 +443,8 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
             }
             match render_res {
                 Ok(true) => {
+                    #[cfg(test)]
+                    tests::drew(hwnd, win.renderer.as_mut());
                     let us = t0.elapsed().as_micros() as u64;
                     metrics.record_rendered(us);
                     win.recovery.reset();
@@ -506,17 +510,21 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
     }
 }
 
-/// The one way to build a window's renderer, so that none starts without its liquid values
-/// and effects.
+/// The one way to build a window's renderer, so that none starts without its liquid values,
+/// lenses and effects.
 fn attach_renderer(
     hwnd: Hwnd,
     options: GlassOptions,
     liquid: LiquidParams,
     effects: GlassEffects,
+    lenses: &[Option<LensSpec>; MAX_LENSES],
 ) -> Result<GlassRenderer, CaptureError> {
     let mut renderer = GlassRenderer::attach(hwnd, CaptureConfig::default(), options)?;
     renderer.set_liquid(liquid);
     renderer.set_effects(effects);
+    for (slot, spec) in lenses.iter().enumerate() {
+        renderer.set_lens_snapped(slot, *spec);
+    }
     Ok(renderer)
 }
 
@@ -548,6 +556,7 @@ fn handle_cmd(
                         options,
                         liquid,
                         effects,
+                        lenses: [None; MAX_LENSES],
                         tracker: BackdropTracker::default(),
                         monitor: MonitorTracker::new(query_window_monitor(hwnd)),
                         recovery: RecoveryBackoff::default(),
@@ -562,7 +571,7 @@ fn handle_cmd(
                 );
                 return true;
             }
-            match attach_renderer(hwnd, options, liquid, effects) {
+            match attach_renderer(hwnd, options, liquid, effects, &[None; MAX_LENSES]) {
                 Ok(renderer) => {
                     windows.insert(
                         hwnd,
@@ -571,6 +580,7 @@ fn handle_cmd(
                             options,
                             liquid,
                             effects,
+                            lenses: [None; MAX_LENSES],
                             tracker: BackdropTracker::default(),
                             monitor: MonitorTracker::new(query_window_monitor(hwnd)),
                             recovery: RecoveryBackoff::default(),
@@ -599,6 +609,7 @@ fn handle_cmd(
                                 options,
                                 liquid,
                                 effects,
+                                lenses: [None; MAX_LENSES],
                                 tracker: BackdropTracker::default(),
                                 monitor: MonitorTracker::new(query_window_monitor(hwnd)),
                                 recovery,
@@ -675,17 +686,23 @@ fn handle_cmd(
         }
         EngineCmd::SetLens { hwnd, slot, spec } => {
             if let Some(win) = windows.get_mut(&hwnd)
-                && let Some(renderer) = win.renderer.as_mut()
+                && let Some(kept) = win.lenses.get_mut(slot)
             {
-                renderer.set_lens(slot, spec);
+                *kept = spec;
+                if let Some(renderer) = win.renderer.as_mut() {
+                    renderer.set_lens(slot, spec);
+                }
             }
             true
         }
         EngineCmd::SetLensSnapped { hwnd, slot, spec } => {
             if let Some(win) = windows.get_mut(&hwnd)
-                && let Some(renderer) = win.renderer.as_mut()
+                && let Some(kept) = win.lenses.get_mut(slot)
             {
-                renderer.set_lens_snapped(slot, spec);
+                *kept = spec;
+                if let Some(renderer) = win.renderer.as_mut() {
+                    renderer.set_lens_snapped(slot, spec);
+                }
             }
             true
         }
@@ -769,3 +786,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/selfcheck_first_frame.rs"]
 mod selfcheck_first_frame;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_keep_lenses.rs"]
+mod selfcheck_keep_lenses;
