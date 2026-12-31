@@ -87,6 +87,7 @@ mod transition;
 mod types;
 mod vibrancy;
 mod visibility;
+mod wallpaper;
 mod wgc;
 mod win_chrome;
 

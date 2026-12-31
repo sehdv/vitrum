@@ -14,7 +14,8 @@ Produces: `impl BackdropImage { pub fn from_file(path: &Path) -> Result<Self, Ca
 - from_file decodes the first frame through WIC (IWICImagingFactory, format converter to 32bppBGRA) and hands it to from_bgra. A picture with a side above 4096 is scaled down by WIC to 4096 first, aspect ratio kept: the backdrop is blurred, and memory stays bounded.
 - COM: initialise the calling thread as src/wgc.rs:411 does and accept a thread that already chose another mode. Never uninitialise what was not initialised here.
 - desktop_wallpaper: SystemParametersInfoW(SPI_GETDESKWALLPAPER). With an empty path (plain colour) use GetSysColor(COLOR_DESKTOP) as a solid picture.
-- Errors are returned, never a panic: missing file, a text file, a truncated picture, a path with non-ASCII letters (must work).
+- Errors are returned, never a panic: missing file, a text file, a truncated BMP. A cut-off PNG, JPEG or GIF may load with a part missing, at its full size, since Windows decodes it so. A path with non-ASCII letters must work.
+- A picture whose header claims more than 268,435,456 pixels (16384 x 16384) returns Err before anything is decoded, so a tiny file cannot stall the caller.
 - Tests write their pictures themselves (BMP bytes by hand) into the test's temp folder. The test of desktop_wallpaper may only check that it gives a picture or an error, since CI machines differ.
 
 Check: `cargo test -p vitrum --test selfcheck_wallpaper`
