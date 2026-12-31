@@ -1,18 +1,21 @@
-//! End-to-end single-window glass renderer: WGC capture -> Dual-Kawase blur -> Vitrum glass
-//! pixel shader -> lower-target DirectComposition swap chain.
+//! End-to-end single-window glass renderer: WGC capture or a still source -> Dual-Kawase
+//! blur -> Vitrum glass pixel shader -> lower-target DirectComposition swap chain.
 
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Direct3D::D3D11_SRV_DIMENSION_TEXTURE2D;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_SHADER_RESOURCE, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
-    ID3D11Device, ID3D11DeviceContext, ID3D11ShaderResourceView,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC_0,
+    D3D11_SUBRESOURCE_DATA, D3D11_TEX2D_SRV, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    ID3D11Device, ID3D11DeviceContext, ID3D11ShaderResourceView, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
 
+use crate::backdrop::{BackdropArea, BackdropImage};
 use crate::blur::BlurPyramid;
 use crate::d3d::SrvCache;
 use crate::dcomp::DirectCompPresenter;
@@ -27,6 +30,7 @@ use crate::presenter::window_uv_rect;
 use crate::quality::{QualityTier, scaled_blur_dimensions};
 use crate::shape::{DropShadow, GlassShape};
 use crate::spring::Spring1D;
+use crate::still_source::StillSource;
 use crate::types::{
     CaptureConfig, CaptureError, CaptureMode, Hwnd, ScreenRect, compute_bgra_stats,
 };
@@ -249,10 +253,68 @@ fn needs_redraw(
     (new_frame && !solid) || bounds_changed || dirty || animating
 }
 
+/// What the glass draws over.
+enum Capture {
+    Monitor(MonitorCapture),
+    Still(StillSource),
+}
+
+impl Capture {
+    fn device(&self) -> &ID3D11Device {
+        match self {
+            Self::Monitor(monitor) => monitor.device(),
+            Self::Still(still) => still.device(),
+        }
+    }
+
+    fn context(&self) -> &ID3D11DeviceContext {
+        match self {
+            Self::Monitor(monitor) => monitor.context(),
+            Self::Still(still) => still.context(),
+        }
+    }
+
+    fn readback_texture_region(
+        &self,
+        texture: &ID3D11Texture2D,
+        region: crate::types::TextureRegion,
+    ) -> Result<Vec<u8>, CaptureError> {
+        match self {
+            Self::Monitor(monitor) => monitor.readback_texture_region(texture, region),
+            Self::Still(still) => still.readback_texture_region(texture, region),
+        }
+    }
+}
+
+/// A view of the top level alone: an app may never have filled the smaller ones.
+fn top_level_view(
+    device: &ID3D11Device,
+    texture: &ID3D11Texture2D,
+) -> Result<ID3D11ShaderResourceView, CaptureError> {
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: `texture` is a live D3D11 texture.
+    unsafe { texture.GetDesc(&mut desc) };
+    let top = D3D11_SHADER_RESOURCE_VIEW_DESC {
+        Format: desc.Format,
+        ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
+        Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
+            Texture2D: D3D11_TEX2D_SRV {
+                MostDetailedMip: 0,
+                MipLevels: 1,
+            },
+        },
+    };
+    let mut view = None;
+    // SAFETY: a still source holds only single shader-readable 2D textures of typed formats.
+    unsafe { device.CreateShaderResourceView(texture, Some(&top), Some(&mut view)) }
+        .map_err(|e| CaptureError::win("CreateShaderResourceView(backdrop)", e))?;
+    view.ok_or(CaptureError::Unsupported("backdrop SRV null"))
+}
+
 /// Renders live liquid and frosted glass behind a single Win32 `HWND`.
 pub struct GlassRenderer {
     hwnd: Hwnd,
-    capture: MonitorCapture,
+    capture: Capture,
     blur: BlurPyramid,
     glass: GlassPipeline,
     dcomp: DirectCompPresenter,
@@ -284,6 +346,43 @@ impl GlassRenderer {
         }
         let win_rect = query_client_screen_rect(hwnd)?;
         let capture = MonitorCapture::start_for_window(Some(hwnd), capture_config)?;
+        Self::over(hwnd, win_rect, Capture::Monitor(capture), options)
+    }
+
+    /// Draws the glass over a picture instead of the screen; nothing is captured.
+    pub fn attach_image(
+        hwnd: Hwnd,
+        image: &BackdropImage,
+        area: BackdropArea,
+        options: GlassOptions,
+    ) -> Result<Self, CaptureError> {
+        let win_rect = query_client_screen_rect(hwnd)?;
+        let still = StillSource::from_image(image, area)?;
+        Self::over(hwnd, win_rect, Capture::Still(still), options)
+    }
+
+    /// Draws the glass over the app's own texture, on its device and immediate
+    /// context, so call the renderer only from the thread that uses that context.
+    /// The texture is never written; call [`Self::backdrop_changed`] after drawing
+    /// into it. A frame that is drawn clears the context's state, so set yours
+    /// again after [`Self::render_frame`]. Unusable textures are refused.
+    pub fn attach_texture(
+        hwnd: Hwnd,
+        texture: &ID3D11Texture2D,
+        area: BackdropArea,
+        options: GlassOptions,
+    ) -> Result<Self, CaptureError> {
+        let win_rect = query_client_screen_rect(hwnd)?;
+        let still = StillSource::from_texture(texture, area)?;
+        Self::over(hwnd, win_rect, Capture::Still(still), options)
+    }
+
+    fn over(
+        hwnd: Hwnd,
+        win_rect: ScreenRect,
+        capture: Capture,
+        options: GlassOptions,
+    ) -> Result<Self, CaptureError> {
         let device = capture.device();
         let dcomp = DirectCompPresenter::new(device, hwnd, win_rect.width(), win_rect.height())?;
         let gpu_timer = GpuTimer::new(device)?;
@@ -314,10 +413,34 @@ impl GlassRenderer {
         })
     }
 
-    /// Returns the active capture exclusion mode.
+    /// Returns the active capture exclusion mode, `Still` for a picture or texture.
     #[must_use]
     pub fn mode(&self) -> CaptureMode {
-        self.capture.mode()
+        match &self.capture {
+            Capture::Monitor(monitor) => monitor.mode(),
+            Capture::Still(_) => CaptureMode::Still,
+        }
+    }
+
+    /// Replaces the picture and its area. An error unless the glass is over a picture.
+    pub fn set_backdrop_image(
+        &mut self,
+        image: &BackdropImage,
+        area: BackdropArea,
+    ) -> Result<(), CaptureError> {
+        let Capture::Still(still) = &mut self.capture else {
+            return Err(CaptureError::Unsupported("the backdrop is the screen"));
+        };
+        still.set_image(image, area)
+    }
+
+    /// Makes the next [`Self::render_frame`] draw again, as after drawing into the
+    /// texture behind the glass.
+    pub fn backdrop_changed(&mut self) {
+        if let Capture::Still(still) = &mut self.capture {
+            still.mark_changed();
+        }
+        self.dirty = true;
     }
 
     /// Updates optical look parameters.
@@ -404,19 +527,25 @@ impl GlassRenderer {
     /// Returns `true` if the underlying WGC capture item was closed by a display power-off or sleep event.
     #[must_use]
     pub fn is_capture_closed(&self) -> bool {
-        self.capture.is_closed()
+        matches!(&self.capture, Capture::Monitor(monitor) if monitor.is_closed())
     }
 
     /// Re-applies the window exclusion handle on the active WGC capture session.
     ///
     /// Windows 11 `SetWindowExclusionList` ignores windows that were hidden or cloaked when registered.
     pub fn sync_exclusions(&mut self) -> Result<(), CaptureError> {
-        self.capture.set_excluded_windows(&[self.hwnd])
+        match &mut self.capture {
+            Capture::Monitor(monitor) => monitor.set_excluded_windows(&[self.hwnd]),
+            Capture::Still(_) => Ok(()),
+        }
     }
 
     /// Requests a minimum WGC capture interval (`IGraphicsCaptureSession5`).
     pub fn set_min_update_interval(&self, interval: Duration) -> bool {
-        self.capture.set_min_update_interval(interval)
+        match &self.capture {
+            Capture::Monitor(monitor) => monitor.set_min_update_interval(interval),
+            Capture::Still(_) => false,
+        }
     }
 
     /// Releases temporary DXGI driver-managed GPU allocations while idle.
@@ -436,9 +565,27 @@ impl GlassRenderer {
     }
 
     /// Reads back a tiny 4x4 (64-byte) sample from the deepest blur mip (or captured frame)
-    /// for ultra-fast backdrop luminance and dominant-color estimation.
+    /// for ultra-fast backdrop luminance and dominant-color estimation. Over a picture
+    /// without blur it is the texels behind a 4x4 pixel square, more when shrunk.
     pub fn sample_tiny_backdrop_bgra(&self) -> Option<Vec<u8>> {
-        let (tex, (w, h)) = if let Some((tex, dim)) = self.blur.smallest_mip() {
+        let mip = self.blur.smallest_mip();
+        if mip.is_none()
+            && let Capture::Still(still) = &self.capture
+        {
+            // The middle of the picture need not be behind the window.
+            let window = self.last_window_rect?;
+            let middle = |start: i32, side: u32| start.saturating_add(side as i32 / 2 - 2);
+            let centre = ScreenRect::from_xywh(
+                middle(window.left, window.width()),
+                middle(window.top, window.height()),
+                4,
+                4,
+            );
+            let frame = self.last_frame.as_ref()?;
+            let (_, pixels) = still.readback_screen_rect(frame, centre).ok()?;
+            return Some(pixels);
+        }
+        let (tex, (w, h)) = if let Some((tex, dim)) = mip {
             (tex, dim)
         } else {
             let frame = self.last_frame.as_ref()?;
@@ -472,14 +619,30 @@ impl GlassRenderer {
         let bounds_changed = self.last_window_rect != Some(win_rect);
 
         let mut got_new_frame = false;
-        if let Some(frame) = self.capture.try_latest_frame()? {
-            self.last_frame = Some(frame);
-            got_new_frame = true;
-        } else if self.last_frame.is_none()
-            && let Some(timeout) = wait_timeout
-        {
-            self.last_frame = Some(self.capture.next_frame(timeout)?);
-            got_new_frame = true;
+        match &mut self.capture {
+            Capture::Monitor(monitor) => {
+                if let Some(frame) = monitor.try_latest_frame()? {
+                    self.last_frame = Some(frame);
+                    got_new_frame = true;
+                } else if self.last_frame.is_none()
+                    && let Some(timeout) = wait_timeout
+                {
+                    self.last_frame = Some(monitor.next_frame(timeout)?);
+                    got_new_frame = true;
+                }
+            }
+            Capture::Still(still) => {
+                let area = still.area_for(win_rect).ok_or(CaptureError::EmptyRegion)?;
+                if let Some(frame) = still.try_latest_frame(win_rect)? {
+                    self.last_frame = Some(frame);
+                    // Stays set until drawn: a still source hands a change out once.
+                    self.dirty |= self.solid.rgb.is_none();
+                }
+                // A moved window gets no new frame, but its area moves with it.
+                if let Some(frame) = &mut self.last_frame {
+                    frame.set_area(area);
+                }
+            }
         }
 
         let solid = self.solid.rgb.is_some();
@@ -520,16 +683,30 @@ impl GlassRenderer {
         let win_h = win_rect.height().max(1);
         let device = self.capture.device().clone();
         let context = self.capture.context().clone();
+        if matches!(self.capture, Capture::Still(_)) {
+            // The app's leftovers on its context must not reach our draws.
+            // SAFETY: `context` is live.
+            unsafe { context.ClearState() };
+        }
         self.dcomp.resize(&device, win_w, win_h)?;
 
-        let uv_rect = window_uv_rect(
-            win_rect,
-            frame.monitor_rect(),
-            (frame.width(), frame.height()),
-        )
+        // shortcut: no mipmaps, so a picture shrunk far more than 2x can alias, and
+        // the blur's first pass steps by source texels; prefilter the picture if it shows.
+        let uv_rect = match &self.capture {
+            Capture::Monitor(_) => window_uv_rect(
+                win_rect,
+                frame.monitor_rect(),
+                (frame.width(), frame.height()),
+            ),
+            Capture::Still(still) => still.uv_rect(win_rect),
+        }
         .ok_or(CaptureError::EmptyRegion)?;
 
-        let screen_srv = self.srv_cache.get_or_create(&device, frame.texture())?;
+        let screen_srv = match &self.capture {
+            Capture::Monitor(_) => self.srv_cache.get_or_create(&device, frame.texture())?,
+            // Not cached, so a replaced picture's texture is let go at once.
+            Capture::Still(_) => top_level_view(&device, frame.texture())?,
+        };
         let resolved_look = self
             .options
             .look
@@ -651,6 +828,10 @@ mod selfcheck_liquid_state;
 #[cfg(test)]
 #[path = "tests/selfcheck_finish_motion.rs"]
 mod selfcheck_finish_motion;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_still_renderer.rs"]
+mod selfcheck_still_renderer;
 
 #[cfg(test)]
 mod tests {
