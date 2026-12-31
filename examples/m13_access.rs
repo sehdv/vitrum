@@ -1,8 +1,11 @@
 //! Glass controls that a screen reader can read and use.
 //!
 //! `cargo run --example m13_access`; `Tab` and `Shift+Tab` move the focus,
-//! `Esc` closes. `--seconds <n>` closes the window by itself.
+//! and the focused control takes `Space`, `Enter`, the arrows, `Home`, `End`
+//! and the page keys. `Esc` collapses the open search field when it has the
+//! focus, and otherwise closes. `--seconds <n>` closes the window by itself.
 
+use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -21,7 +24,11 @@ use vitrum::{
     AccessAction, AccessTree, AccessWindow, Accessible, FocusId, FocusManager, GlassEngine,
     GlassOptions, Hwnd, KeyCode, Modifiers, PowerPolicy,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT,
+    SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
@@ -61,6 +68,21 @@ pub const SIZE_AT: UiRect = rect(24.0, 252.0, 100.0, 90.0);
 pub const SECTION_AT: UiRect = rect(24.0, 360.0, 300.0, 36.0);
 pub const SEARCH_AT: UiRect = rect(340.0, 24.0, 40.0, 40.0);
 pub const SEARCH_OPEN_AT: UiRect = rect(200.0, 24.0, 220.0, 40.0);
+
+/// A line of text beside a control, at window pixels.
+#[derive(Clone, PartialEq)]
+pub struct Label {
+    pub x: i32,
+    pub y: i32,
+    pub text: String,
+    /// Drawn grey, for a disabled control.
+    pub dim: bool,
+}
+
+thread_local! {
+    /// What `WM_PAINT` draws.
+    static LABELS: RefCell<Vec<Label>> = const { RefCell::new(Vec::new()) };
+}
 
 /// The controls and the focus among them.
 pub struct App {
@@ -196,14 +218,105 @@ impl App {
         self.progress.set_progress(self.volume.value());
     }
 
-    /// `Tab` moves the focus. Returns `false` when the key closes the window.
+    /// `Tab` moves the focus and other keys go to the focused control. Returns
+    /// `false` when the key closes the window.
     pub fn key(&mut self, modifiers: Modifiers, key: KeyCode) -> bool {
-        self.focus.on_key(modifiers, key);
-        // The disabled slider is passed over.
-        if !self.sound.is_checked() && self.focused() == Some(VOLUME) {
-            self.focus.on_key(modifiers, key);
+        match key {
+            KeyCode::Tab => {
+                self.focus.on_key(modifiers, key);
+                // The disabled slider is passed over.
+                if !self.sound.is_checked() && self.focused() == Some(VOLUME) {
+                    self.focus.on_key(modifiers, key);
+                }
+            }
+            // An open search field takes it first.
+            KeyCode::Escape => {
+                return self.focused() == Some(SEARCH) && self.search.on_key(key);
+            }
+            _ => self.press(key),
         }
-        key != KeyCode::Escape
+        true
+    }
+
+    fn press(&mut self, key: KeyCode) {
+        match self.focused() {
+            Some(RESET) if self.reset.on_key(key) => self.set_volume(0.5),
+            Some(SOUND) => {
+                self.sound.on_key(key);
+            }
+            Some(VOLUME) if self.sound.is_checked() => {
+                if let Some(value) = self.volume.on_key(key) {
+                    self.set_volume(value);
+                }
+            }
+            Some(SHOW) => {
+                self.show.on_key(key);
+            }
+            Some(SIZE) => {
+                self.size.on_key(key);
+            }
+            Some(SECTION) => {
+                self.section.on_key(key);
+            }
+            Some(SEARCH) => {
+                self.search.on_key(key);
+            }
+            _ => {}
+        }
+    }
+
+    /// The names and state marks of the controls.
+    pub fn labels(&self) -> Vec<Label> {
+        let label = |x, y, text: String| Label {
+            x,
+            y,
+            text,
+            dim: false,
+        };
+        let percent = |value: f32| (value * 100.0).round();
+        let sound = if self.sound.is_checked() { "on" } else { "off" };
+        let show = if self.show.is_checked() { "x" } else { " " };
+        let search = if self.search.is_expanded() {
+            "open"
+        } else {
+            "closed"
+        };
+        let mut volume = label(
+            304,
+            140,
+            format!("Volume {}%", percent(self.volume.value())),
+        );
+        if !self.sound.is_checked() {
+            volume.text.push_str(" (disabled)");
+            volume.dim = true;
+        }
+        let mut labels = vec![
+            label(24, 66, "Reset".into()),
+            label(108, 92, format!("Sound: {sound}")),
+            volume,
+            label(60, 183, format!("[{show}] Show progress")),
+            label(240, 289, "Size".into()),
+            label(340, 370, "Section".into()),
+            label(320, 66, format!("Search: {search}")),
+        ];
+        if self.show.is_checked() {
+            // The bar is only ever set to the volume.
+            let text = format!("Progress {}%", percent(self.volume.value()));
+            labels.push(label(304, 219, text));
+        }
+        for (i, name) in SIZES.iter().enumerate() {
+            let mark = if i == self.size.selected() { "o" } else { " " };
+            labels.push(label(136, 259 + 30 * i as i32, format!("({mark}) {name}")));
+        }
+        for (i, name) in SECTIONS.iter().enumerate() {
+            let text = if i == self.section.selected() {
+                format!("> {name} <")
+            } else {
+                (*name).into()
+            };
+            labels.push(label(50 + 100 * i as i32, 400, text));
+        }
+        labels
     }
 
     /// Applies the actions that arrived and offers the new state.
@@ -257,27 +370,75 @@ extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -
         unsafe { PostQuitMessage(0) };
         return LRESULT(0);
     }
+    if message == WM_PAINT {
+        paint(window);
+        return LRESULT(0);
+    }
     // SAFETY: forwards the arguments Windows gave this procedure.
     unsafe { DefWindowProcW(window, message, w, l) }
 }
 
+/// Paints the background and the labels, which the glass leaves uncovered.
+fn paint(window: HWND) {
+    let mut ps = PAINTSTRUCT::default();
+    // SAFETY: the paint sequence of a `WM_PAINT`, with a brush deleted after use.
+    unsafe {
+        let hdc = BeginPaint(window, &mut ps);
+        let brush = CreateSolidBrush(COLORREF(0x0030_2824));
+        FillRect(hdc, &ps.rcPaint, brush);
+        let _ = DeleteObject(brush.into());
+        SetBkMode(hdc, TRANSPARENT);
+        LABELS.with_borrow(|labels| {
+            for label in labels {
+                let colour = if label.dim { 0x0080_8080 } else { 0x00F0_F0F0 };
+                SetTextColor(hdc, COLORREF(colour));
+                let text: Vec<u16> = label.text.encode_utf16().collect();
+                let _ = TextOutW(hdc, label.x, label.y, &text);
+            }
+        });
+        let _ = EndPaint(window, &ps);
+    }
+}
+
 /// The key of a `WM_KEYDOWN`, if the app takes it.
-fn key_code(virtual_key: usize) -> Option<KeyCode> {
+pub fn key_code(virtual_key: usize) -> Option<KeyCode> {
     match virtual_key {
         0x09 => Some(KeyCode::Tab),
+        0x0D => Some(KeyCode::Enter),
         0x1B => Some(KeyCode::Escape),
+        0x20 => Some(KeyCode::Space),
+        0x21 => Some(KeyCode::PageUp),
+        0x22 => Some(KeyCode::PageDown),
+        0x23 => Some(KeyCode::End),
+        0x24 => Some(KeyCode::Home),
+        0x25 => Some(KeyCode::Left),
+        0x26 => Some(KeyCode::Up),
+        0x27 => Some(KeyCode::Right),
+        0x28 => Some(KeyCode::Down),
         _ => None,
+    }
+}
+
+/// Whether a `WM_KEYDOWN` acts: a held `Space` or `Enter` presses once.
+pub fn acts(key: KeyCode, lparam: isize) -> bool {
+    // Bit 30 of `lParam` marks an auto-repeat.
+    !matches!(key, KeyCode::Space | KeyCode::Enter) || lparam & (1 << 30) == 0
+}
+
+/// The time limit the arguments ask for.
+pub fn seconds(
+    mut args: impl Iterator<Item = String>,
+) -> Result<Option<Duration>, Box<dyn std::error::Error>> {
+    match (args.next().as_deref(), args.next(), args.next()) {
+        (None, ..) => Ok(None),
+        (Some("--seconds"), Some(n), None) => Ok(Some(Duration::from_secs(n.parse()?))),
+        _ => Err("usage: m13_access [--seconds <n>]".into()),
     }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init();
-    let mut args = std::env::args().skip(1);
-    let limit = match (args.next().as_deref(), args.next()) {
-        (None, _) => None,
-        (Some("--seconds"), Some(n)) => Some(Duration::from_secs(n.parse()?)),
-        _ => return Err("usage: m13_access [--seconds <n>]".into()),
-    };
+    let limit = seconds(std::env::args().skip(1))?;
 
     let mut app = App::new();
     // SAFETY: the class name and procedure live as long as the program.
@@ -298,7 +459,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         AdjustWindowRectEx(&mut outer, style, false, Default::default())?;
         CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP,
+            // With a redirection surface, for the labels under the glass.
+            Default::default(),
             class.lpszClassName,
             w!("Vitrum settings"),
             style,
@@ -344,6 +506,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if message.message == WM_KEYDOWN
                 && let Some(key) = key_code(message.wParam.0)
+                && acts(key, message.lParam.0)
             {
                 let modifiers = Modifiers {
                     shift,
@@ -358,6 +521,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             unsafe { DispatchMessageW(&message) };
         }
         app.serve(&actions, &mut access);
+        let labels = app.labels();
+        if LABELS.with_borrow(|shown| *shown != labels) {
+            LABELS.set(labels);
+            // SAFETY: a window of this thread.
+            let _ = unsafe { InvalidateRect(Some(window), None, false) };
+        }
         let now = Instant::now();
         app.draw((now - last).as_secs_f32(), &mut scene, &engine, hwnd);
         last = now;
