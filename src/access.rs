@@ -7,6 +7,25 @@ use crate::focus::FocusId;
 
 const ROOT: NodeId = NodeId(0);
 
+/// A control that can describe itself to screen readers.
+///
+/// ```
+/// use vitrum::accesskit::Role;
+/// use vitrum::components::UiRect;
+/// use vitrum::components::slider::GlassSlider;
+/// use vitrum::{AccessTree, Accessible};
+///
+/// let bounds = UiRect::new(20.0, 20.0, 200.0, 8.0);
+/// let node = GlassSlider::new(bounds, 0.4).access_node("Volume");
+/// assert_eq!(node.role(), Role::Slider);
+/// let mut tree = AccessTree::new("Player");
+/// tree.set(1, bounds, node);
+/// ```
+pub trait Accessible {
+    /// Returns the node of the control's present state, named `label`.
+    fn access_node(&self, label: &str) -> Node;
+}
+
 /// The controls of a window as accessibility nodes, all children of the window.
 #[derive(Debug, Clone)]
 pub struct AccessTree {
