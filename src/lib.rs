@@ -39,6 +39,7 @@
 
 mod backdrop_grid;
 mod blur;
+mod calm;
 mod capture_pool;
 mod color;
 pub mod components;
@@ -89,6 +90,7 @@ mod win_chrome;
 
 pub use backdrop_grid::{BackdropGrid, GridCell, Ink};
 pub use blur::{MAX_BLUR_LEVELS, compute_mip_dimensions};
+pub use calm::CalmParams;
 pub use capture_pool::{CapturePoolRegistry, SharedCaptureKey};
 pub use color::{Oklab, mix_srgb_oklab, oklab_to_srgb, srgb_to_oklab};
 pub use config::{format_look_config, parse_look_config};
