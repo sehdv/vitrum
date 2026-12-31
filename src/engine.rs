@@ -16,9 +16,17 @@ use crate::power::{PowerPolicy, PowerSource, query_power_source};
 use crate::recovery::{RecoveryBackoff, detect_sleep_resume, is_recoverable_error};
 use crate::renderer::{GlassOptions, GlassRenderer};
 use crate::transition::LookTransition;
-use crate::types::{CaptureConfig, CaptureMode, Hwnd};
+use crate::types::{CaptureConfig, CaptureError, CaptureMode, Hwnd};
 use crate::vibrancy::apply_vibrancy;
 use crate::visibility::inspect_window_visibility;
+
+/// How long a renderer may go without a captured frame before it is rebuilt.
+const FIRST_FRAME_LIMIT: Duration = Duration::from_secs(3);
+
+/// Whether `err` only says that no frame has come yet, and it is too early to give up.
+fn keep_waiting(err: &CaptureError, waited: Duration) -> bool {
+    matches!(err, CaptureError::Timeout) && waited < FIRST_FRAME_LIMIT
+}
 
 enum EngineCmd {
     Attach {
@@ -187,6 +195,8 @@ struct ManagedWindow {
     monitor: MonitorTracker,
     recovery: RecoveryBackoff,
     next_recovery_at: Option<Instant>,
+    /// Since when the renderer has been asked without giving a result.
+    waiting_since: Option<Instant>,
     status: WindowStatus,
     last_render: Instant,
     frame_counter: u64,
@@ -356,6 +366,10 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
 
             let became_visible = !win.was_rendered;
             win.was_rendered = true;
+            // Time spent hidden does not count as waiting.
+            if became_visible {
+                win.waiting_since = None;
+            }
             if became_visible && let Some(renderer) = win.renderer.as_mut() {
                 let _ = renderer.sync_exclusions();
             }
@@ -368,6 +382,7 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                 match GlassRenderer::attach(hwnd, CaptureConfig::default(), win.options) {
                     Ok(reattached) => {
                         win.renderer = Some(reattached);
+                        win.waiting_since = None;
                         win.last_pacing = None;
                     }
                     Err(_) => {
@@ -388,7 +403,10 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                 win.renderer = None;
                 match GlassRenderer::attach(hwnd, CaptureConfig::default(), win.options) {
                     Ok(reattached) => {
+                        #[cfg(test)]
+                        tests::count_rebuild(hwnd);
                         win.renderer = Some(reattached);
+                        win.waiting_since = None;
                         win.recovery.reset();
                         win.next_recovery_at = None;
                         win.last_pacing = None;
@@ -450,11 +468,17 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
             }
 
             let t0 = Instant::now();
-            let render_res = win
-                .renderer
-                .as_mut()
-                .expect("checked Some above")
-                .render_frame(Some(Duration::from_millis(20)));
+            let renderer = win.renderer.as_mut().expect("checked Some above");
+            #[cfg(not(test))]
+            let starved = None;
+            #[cfg(test)]
+            let starved = tests::starve(hwnd);
+            // No wait: a window without a frame must not hold up the others.
+            let render_res =
+                starved.map_or_else(|| renderer.render_frame(Some(Duration::ZERO)), Err);
+            if render_res.is_ok() {
+                win.waiting_since = None;
+            }
             match render_res {
                 Ok(true) => {
                     let us = t0.elapsed().as_micros() as u64;
@@ -476,6 +500,13 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                     if win.sampling.idle(win.last_render.elapsed()) {
                         sample_backdrop(win, vibrancy_strength);
                     }
+                }
+                // No frame yet: keep the renderer and ask again next turn.
+                Err(err) if keep_waiting(&err, win.waiting_since.get_or_insert(t0).elapsed()) => {
+                    if matches!(win.status, WindowStatus::Paused(_)) {
+                        win.status = WindowStatus::Recovering;
+                    }
+                    metrics.record_skipped();
                 }
                 Err(err) => {
                     log::warn!("vitrum render_frame error for {hwnd:?}: {err}");
@@ -530,6 +561,7 @@ fn handle_cmd(
                         monitor: MonitorTracker::new(query_window_monitor(hwnd)),
                         recovery: RecoveryBackoff::default(),
                         next_recovery_at: Some(Instant::now()),
+                        waiting_since: None,
                         status: WindowStatus::Paused(vis),
                         last_render: Instant::now() - Duration::from_secs(1),
                         frame_counter: 0,
@@ -551,6 +583,7 @@ fn handle_cmd(
                             monitor: MonitorTracker::new(query_window_monitor(hwnd)),
                             recovery: RecoveryBackoff::default(),
                             next_recovery_at: None,
+                            waiting_since: None,
                             status: WindowStatus::Running,
                             last_render: Instant::now() - Duration::from_secs(1),
                             frame_counter: 0,
@@ -577,6 +610,7 @@ fn handle_cmd(
                                 monitor: MonitorTracker::new(query_window_monitor(hwnd)),
                                 recovery,
                                 next_recovery_at: Some(Instant::now() + delay),
+                                waiting_since: None,
                                 status: WindowStatus::Recovering,
                                 last_render: Instant::now() - Duration::from_secs(1),
                                 frame_counter: 0,
@@ -725,6 +759,168 @@ mod selfcheck_last_reading;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering::SeqCst};
+
+    /// The window whose renderer is never asked and always times out (0 = none).
+    pub(super) static STARVED: AtomicIsize = AtomicIsize::new(0);
+    pub(super) static ASKS: AtomicU32 = AtomicU32::new(0);
+    pub(super) static REBUILDS: AtomicU32 = AtomicU32::new(0);
+    /// Held by every test that sets the switch above.
+    pub(super) static SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    pub(super) fn starve(hwnd: Hwnd) -> Option<CaptureError> {
+        (STARVED.load(SeqCst) == hwnd.0).then(|| {
+            ASKS.fetch_add(1, SeqCst);
+            CaptureError::Timeout
+        })
+    }
+
+    pub(super) fn count_rebuild(hwnd: Hwnd) {
+        if STARVED.load(SeqCst) == hwnd.0 {
+            REBUILDS.fetch_add(1, SeqCst);
+        }
+    }
+
+    #[test]
+    fn only_a_timeout_younger_than_the_limit_keeps_the_renderer() {
+        let errors = [
+            (CaptureError::Timeout, true),
+            (CaptureError::EmptyRegion, false),
+            (CaptureError::Unsupported("x"), false),
+            (CaptureError::win("x", windows_core::Error::empty()), false),
+        ];
+        for (ms, early) in [
+            (0, true),
+            (20, true),
+            (2999, true),
+            (3000, false),
+            (10_000, false),
+        ] {
+            for (err, is_timeout) in &errors {
+                assert_eq!(
+                    keep_waiting(err, Duration::from_millis(ms)),
+                    early && *is_timeout,
+                    "{err} after {ms} ms"
+                );
+            }
+        }
+    }
+
+    fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+        let start = Instant::now();
+        while !done() {
+            if start.elapsed() > limit {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
+    // One test for all three scenes: they share the switch above.
+    #[test]
+    fn loop_waits_for_a_first_frame_before_it_rebuilds() {
+        let _switch = SWITCH
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow,
+            WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+            WS_VISIBLE,
+        };
+        use windows_core::w;
+
+        // SAFETY: A system window class needs no registration; valid parameters.
+        let win = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST,
+                w!("STATIC"),
+                w!("vitrum-first-frame"),
+                WS_POPUP | WS_VISIBLE,
+                400,
+                300,
+                120,
+                80,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("create test HWND");
+        let hwnd = Hwnd::new(win.0 as isize).expect("non-null HWND");
+
+        // An engine with the window starved, returned once the loop has asked for a frame.
+        let starved_engine = || {
+            STARVED.store(hwnd.0, SeqCst);
+            ASKS.store(0, SeqCst);
+            REBUILDS.store(0, SeqCst);
+            let engine = GlassEngine::default();
+            engine.attach(hwnd, GlassOptions::default());
+            wait_until(Duration::from_secs(20), || ASKS.load(SeqCst) > 0).then_some(engine)
+        };
+
+        // 1 s: same renderer, paced asks. 3 s: exactly one new renderer.
+        // Without WGC (headless runner) nothing is ever asked: skip.
+        let Some(engine) = starved_engine() else {
+            return;
+        };
+        let asked = Instant::now();
+        thread::sleep(Duration::from_secs(1));
+        let asks = ASKS.load(SeqCst);
+        assert_eq!(REBUILDS.load(SeqCst), 0, "rebuilt within 1 s");
+        let span = asked.elapsed();
+        // Only spinning is a fault here; a loaded machine may manage very few turns.
+        assert!(
+            asks >= 1 && f64::from(asks) <= 260.0 * span.as_secs_f64(),
+            "{asks} turns in {span:?}"
+        );
+        assert_eq!(engine.status(hwnd), Some(WindowStatus::Running));
+        assert_eq!(engine.metrics().frames_rendered, 0);
+        assert!(wait_until(Duration::from_secs(8), || REBUILDS.load(SeqCst) > 0));
+        assert!(asked.elapsed() >= Duration::from_millis(2900));
+        thread::sleep(Duration::from_secs(1));
+        assert_eq!(REBUILDS.load(SeqCst), 1);
+        engine.detach(hwnd);
+        assert!(wait_until(Duration::from_secs(2), || engine
+            .status(hwnd)
+            .is_none()));
+        drop(engine);
+
+        // A frame that comes after 1 s is drawn by the same renderer.
+        let engine = starved_engine().expect("WGC worked above");
+        thread::sleep(Duration::from_secs(1));
+        STARVED.store(0, SeqCst);
+        assert!(wait_until(Duration::from_secs(20), || {
+            engine.metrics().frames_rendered > 0
+        }));
+        assert_eq!(engine.status(hwnd), Some(WindowStatus::Running));
+        drop(engine);
+
+        // Hidden for longer than the limit, then shown: not Paused, and hidden time is free.
+        let engine = starved_engine().expect("WGC worked above");
+        // SAFETY: Our own live window, on its own thread.
+        let _ = unsafe { ShowWindow(win, SW_HIDE) };
+        assert!(wait_until(Duration::from_secs(20), || {
+            matches!(engine.status(hwnd), Some(WindowStatus::Paused(_)))
+        }));
+        thread::sleep(Duration::from_millis(3200));
+        // SAFETY: As above.
+        let _ = unsafe { ShowWindow(win, SW_SHOWNOACTIVATE) };
+        assert!(wait_until(Duration::from_secs(20), || {
+            engine.status(hwnd) == Some(WindowStatus::Recovering)
+        }));
+        thread::sleep(Duration::from_secs(1));
+        assert_eq!(REBUILDS.load(SeqCst), 0, "hidden time was counted");
+        let stopping = Instant::now();
+        drop(engine);
+        // 2 s: far under the 3 s a stop that waited out the limit would take, with room
+        // for renderer teardown on a slow CI machine.
+        assert!(stopping.elapsed() < Duration::from_secs(2));
+        STARVED.store(0, SeqCst);
+        // SAFETY: Owned test window.
+        let _ = unsafe { DestroyWindow(win) };
+    }
 
     #[test]
     fn engine_starts_handles_invalid_hwnd_gracefully_and_shuts_down_cleanly() {
@@ -1106,3 +1302,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "tests/selfcheck_first_frame.rs"]
+mod selfcheck_first_frame;
