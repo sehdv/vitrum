@@ -36,6 +36,24 @@ impl GlassSplitPane {
         }
     }
 
+    /// The share of the width the left pane takes.
+    #[must_use]
+    pub fn ratio(&self) -> f32 {
+        self.ratio
+    }
+
+    /// The smallest `ratio` the divider reaches.
+    #[must_use]
+    pub fn min_ratio(&self) -> f32 {
+        self.min_ratio
+    }
+
+    /// The largest `ratio` the divider reaches.
+    #[must_use]
+    pub fn max_ratio(&self) -> f32 {
+        self.max_ratio
+    }
+
     /// Processes pointer drag on the divider handle. Returns `Some(new_ratio)` while dragging.
     pub fn on_pointer(&mut self, event: PointerEvent) -> Option<f32> {
         let handle = self.handle_rect();
