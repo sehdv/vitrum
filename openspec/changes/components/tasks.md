@@ -8,7 +8,7 @@
 - [x] 1.5 Code input (units/05-code-input.md)
 
 ## 2. Built on them
-- [ ] 2.1 Menu bar (units/06-menubar.md)
+- [x] 2.1 Menu bar (units/06-menubar.md)
 - [ ] 2.2 Combo box (units/07-combobox.md)
 - [ ] 2.3 Scroll area (units/08-scroll-area.md)
 - [ ] 2.4 Table (units/09-table.md)
