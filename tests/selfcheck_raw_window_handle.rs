@@ -117,6 +117,7 @@ fn other_platforms_and_errors_give_none() {
 }
 
 #[test]
+#[allow(clippy::arc_with_non_send_sync)] // The pointer type is what is tested.
 fn takes_unsized_smart_pointer_and_borrowed_sources() {
     let expected = Some(Hwnd(0x42));
     let source = || Source::new([Ok(win32(0x42, None))]);
@@ -170,6 +171,7 @@ fn a_type_keeps_its_own_impl_beside_the_wrapper() {
 }
 
 #[test]
+#[allow(clippy::arc_with_non_send_sync)] // The pointer type is what is tested.
 fn works_through_any_pointer_and_as_a_trait_object() {
     fn generic(window: impl HasRawHwnd) -> Option<Hwnd> {
         window.raw_hwnd()

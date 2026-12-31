@@ -57,8 +57,8 @@ jobs:
 
       - name: Rust clippy (-D warnings)
         run: |
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo clippy --workspace --all-targets --features raw-window-handle -- -D warnings
+          cargo clippy --workspace --all-targets --keep-going -- -D warnings
+          cargo clippy --workspace --all-targets --keep-going --features raw-window-handle -- -D warnings
         shell: bash
 
   test:
