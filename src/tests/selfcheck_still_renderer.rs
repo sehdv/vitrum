@@ -298,7 +298,7 @@ fn the_brightness_sample_reads_behind_the_window() {
         assert!(renderer.render_frame(None).expect("render"));
         let sample = renderer.sample_tiny_backdrop_bgra().expect("sample");
         assert!(!sample.is_empty());
-        for texel in sample.chunks_exact(4) {
+        for texel in sample.as_chunks::<4>().0 {
             assert!(near(texel, RED, 12), "frost {frost}: {texel:?}");
         }
     }
@@ -569,7 +569,7 @@ fn every_accepted_texture_shows_its_colour_with_and_without_mip_levels() {
                 // The sample is right, or there is none: never wrong numbers.
                 match renderer.sample_tiny_backdrop_bgra() {
                     Some(sample) => {
-                        if !sample.chunks_exact(4).all(|p| near(p, want, 3)) {
+                        if !sample.as_chunks::<4>().0.iter().all(|p| near(p, want, 3)) {
                             wrong.push(format!("{what}: sample {:?}", &sample[..4]));
                         }
                     }
@@ -655,7 +655,10 @@ fn the_sample_stays_right_and_small_at_every_scale_and_window_size() {
                 let what = format!("{w}x{h} in {win_w}x{win_h} frost {frost}");
                 let sample = renderer.sample_tiny_backdrop_bgra().expect(&what);
                 assert!(!sample.is_empty(), "{what}");
-                assert!(sample.chunks_exact(4).all(|p| near(p, RED, 3)), "{what}");
+                assert!(
+                    sample.as_chunks::<4>().0.iter().all(|p| near(p, RED, 3)),
+                    "{what}"
+                );
                 // A 4x4 pixel square holds at most this many texels a side.
                 let side = (4 * w.div_ceil(win_w as u32).max(1)) as usize + 1;
                 assert!(sample.len() <= side * side * 4, "{what}: {}", sample.len());
