@@ -50,6 +50,20 @@ unsafe trait IDisplayGraphicsCaptureSession: IUnknown {
     fn get_window_exclusion_list(&self, result: *mut *mut c_void) -> HRESULT;
 }
 
+/// Frames the capture pool holds. A caller keeps one of them between drains.
+const POOL_SIZE: i32 = 3;
+
+/// The changed areas to trust after a drain that took `taken` frames. With the frame the caller
+/// still holds they may have filled the pool, and Windows then drops a new frame whose areas
+/// appear in no later list: `None`, everything changed.
+///
+// shortcut: between the drain's end and the caller releasing its old frame, the pool has room
+// for one frame only, and a second one is lost unnoticed; count the held frames if a change is
+// still missed.
+fn list_after_drain(taken: usize, list: Option<Vec<TextureRegion>>) -> Option<Vec<TextureRegion>> {
+    list.filter(|_| taken < POOL_SIZE as usize - 1)
+}
+
 /// A single captured monitor frame backed by a D3D11 texture.
 pub struct CapturedFrame {
     _frame: Direct3D11CaptureFrame,
@@ -198,7 +212,7 @@ impl MonitorCapture {
         let frame_pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &d3d.winrt_device,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            2,
+            POOL_SIZE,
             size,
         )
         .map_err(|e| CaptureError::win("Direct3D11CaptureFramePool::CreateFreeThreaded", e))?;
@@ -309,11 +323,14 @@ impl MonitorCapture {
     }
 
     /// Non-blocking drain returning the newest available frame (dropping stale queued frames
-    /// to keep glass latency minimal). Its changed areas include those of the dropped frames.
+    /// to keep glass latency minimal). Its changed areas include those of the dropped frames, and
+    /// are `None` when the pool may have been full.
     pub fn try_latest_frame(&self) -> Result<Option<CapturedFrame>, CaptureError> {
         let mut latest = None;
         let mut skipped: Option<FrameAreas> = None;
+        let mut taken = 0usize;
         while let Ok(frame) = self.frame_pool.TryGetNextFrame() {
+            taken += 1;
             if let Some(older) = latest.replace(frame) {
                 let areas = frame_areas(&older);
                 skipped = Some(match skipped {
@@ -339,7 +356,7 @@ impl MonitorCapture {
             width: desc.Width,
             height: desc.Height,
             monitor_rect: self.monitor_rect,
-            dirty_regions,
+            dirty_regions: list_after_drain(taken, dirty_regions),
         }))
     }
 
@@ -609,6 +626,10 @@ pub(crate) fn duration_to_winrt_timespan(duration: Duration) -> windows::Foundat
 
 #[cfg(test)]
 mod selfcheck_dirty;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_full_pool.rs"]
+mod selfcheck_full_pool;
 
 #[cfg(test)]
 mod tests {

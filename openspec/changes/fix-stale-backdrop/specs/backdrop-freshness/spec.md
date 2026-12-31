@@ -11,6 +11,10 @@ The system SHALL redraw a window when any captured frame since its last check re
 - **WHEN** any of the frames has no list of changed areas
 - **THEN** the whole frame counts as changed
 
+#### Scenario: Windows drops a frame
+- **WHEN** so many frames arrive between two checks that Windows may have dropped one
+- **THEN** the whole frame counts as changed
+
 ### Requirement: The brightness reading follows the last frame
 The system SHALL read the brightness behind a window after its last drawn frame once drawing stops, and SHALL then come to rest.
 
