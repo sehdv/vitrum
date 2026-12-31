@@ -1,6 +1,7 @@
 //! Circular liquid-glass color swatch picker with spring-animated selection ring lens.
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -73,6 +74,26 @@ impl GlassColorSwatch {
             }
         }
         None
+    }
+
+    /// Moves the selection: Right/Down to the next swatch and Left/Up to the
+    /// previous one (both wrap), Home/End to the first and last. Returns the
+    /// new index, or `None` when the selection does not change.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<usize> {
+        let last = self.colors.len() - 1;
+        let index = match key {
+            KeyCode::Right | KeyCode::Down if self.selected == last => 0,
+            KeyCode::Right | KeyCode::Down => self.selected + 1,
+            KeyCode::Left | KeyCode::Up => self.selected.checked_sub(1).unwrap_or(last),
+            KeyCode::Home => 0,
+            KeyCode::End => last,
+            _ => return None,
+        };
+        if index == self.selected {
+            return None;
+        }
+        self.select(index);
+        Some(index)
     }
 
     /// Advances the selection ring spring by `dt_secs`. Returns `true` while moving.
@@ -152,5 +173,36 @@ mod tests {
         let before = picker.selection_lens().x;
         picker.step(0.12);
         assert!(picker.selection_lens().x > before);
+    }
+
+    #[test]
+    fn keys_move_wrap_and_stop() {
+        use KeyCode::{Down, End, Home, Left, Right, Up};
+        // (count, start, key, expected new index)
+        let cases = [
+            (5, 0, Right, Some(1)),
+            (5, 4, Right, Some(0)),
+            (5, 2, Down, Some(3)),
+            (5, 0, Left, Some(4)),
+            (5, 2, Up, Some(1)),
+            (5, 3, Home, Some(0)),
+            (5, 1, End, Some(4)),
+            (5, 0, Home, None),
+            (5, 4, End, None),
+            (2, 1, Down, Some(0)),
+            (1, 0, Right, None),
+            (1, 0, Up, None),
+            (5, 2, KeyCode::Enter, None),
+        ];
+        for (count, start, key, want) in cases {
+            let mut s = GlassColorSwatch::new([0.0, 0.0], 24.0, 8.0, vec![[0.5; 3]; count]);
+            s.select(start);
+            assert_eq!(s.on_key(key), want, "{count} {start} {key:?}");
+            assert_eq!(
+                s.selected().0,
+                want.unwrap_or(start),
+                "{count} {start} {key:?}"
+            );
+        }
     }
 }
