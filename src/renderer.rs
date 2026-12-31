@@ -19,6 +19,7 @@ use crate::lens::{LensBank, LensSpec};
 use crate::look::{GlassPreset, LookParams};
 use crate::presenter::window_uv_rect;
 use crate::quality::{QualityTier, scaled_blur_dimensions};
+use crate::same_pixels::SamePixels;
 use crate::shape::{DropShadow, GlassShape};
 use crate::types::{
     CaptureConfig, CaptureError, CaptureMode, Hwnd, ScreenRect, TextureRegion,
@@ -59,6 +60,8 @@ pub struct GlassRenderer {
     dcomp: DirectCompPresenter,
     gpu_timer: GpuTimer,
     srv_cache: SrvCache,
+    /// The backdrop of the last drawn frame; `None` draws every echo.
+    same_pixels: Option<SamePixels>,
     options: GlassOptions,
     lenses: LensBank,
     backdrop_luma: f32,
@@ -88,6 +91,9 @@ impl GlassRenderer {
         let gpu_timer = GpuTimer::new(device)?;
         let blur = BlurPyramid::new(device)?;
         let glass = GlassPipeline::new(device)?;
+        let same_pixels = SamePixels::new(device)
+            .inspect_err(|err| log::warn!("our own presents will redraw the glass: {err}"))
+            .ok();
         let now = Instant::now();
 
         Ok(Self {
@@ -98,6 +104,7 @@ impl GlassRenderer {
             dcomp,
             gpu_timer,
             srv_cache: SrvCache::new(6),
+            same_pixels,
             options,
             lenses: LensBank::new(),
             backdrop_luma: 0.5,
@@ -277,6 +284,26 @@ impl GlassRenderer {
         {
             return Ok(false);
         }
+        let behind = behind_window(
+            win_rect,
+            frame.monitor_rect(),
+            (frame.width(), frame.height()),
+        );
+        // Our own present brings a new frame; over an unchanged backdrop, drawing it again would
+        // present and bring the next one.
+        if got_new_frame
+            && static_layout
+            && may_be_echo(
+                frame.dirty_regions(),
+                win_rect,
+                frame.monitor_rect(),
+                (frame.width(), frame.height()),
+            )
+            && let (Some(same_pixels), Some(region)) = (&self.same_pixels, behind)
+            && same_pixels.same(self.capture.context(), frame.texture(), region)
+        {
+            return Ok(false);
+        }
         let present_dirty_rect = if got_new_frame && static_layout {
             union_window_dirty_rect(
                 frame.dirty_regions(),
@@ -353,12 +380,61 @@ impl GlassRenderer {
         self.gpu_timer.end(&context);
         let _ = self.gpu_timer.try_poll(&context);
         self.dcomp.present_dirty(present_dirty_rect)?;
+        if let (Some(same_pixels), Some(region)) = (&mut self.same_pixels, behind) {
+            same_pixels.keep(&context, frame.texture(), region);
+        }
 
         self.last_window_rect = Some(win_rect);
         self.has_rendered_once = true;
         self.dirty = false;
         Ok(true)
     }
+}
+
+/// Whether a new frame may be only the echo of our present: every listed area in reach of the
+/// window lies inside it. Without a list it may be one too.
+fn may_be_echo(
+    dirty: Option<&[TextureRegion]>,
+    win_rect: ScreenRect,
+    monitor_rect: ScreenRect,
+    (width, height): (u32, u32),
+) -> bool {
+    let Some(areas) = dirty else {
+        return true;
+    };
+    let Some(win) = crop_screen_rect_to_texture(win_rect, monitor_rect, width, height) else {
+        return false;
+    };
+    areas.iter().all(|area| {
+        let inside = area.x >= win.x
+            && area.y >= win.y
+            && area.x.saturating_add(area.width) <= win.x + win.width
+            && area.y.saturating_add(area.height) <= win.y + win.height;
+        inside
+            || !dirty_regions_intersect_window(
+                Some(std::slice::from_ref(area)),
+                win_rect,
+                monitor_rect,
+                (width, height),
+                DEFAULT_BLUR_HALO_PX,
+            )
+    })
+}
+
+/// The part of a captured frame the glass shows: behind the window and its blur margin.
+fn behind_window(
+    window: ScreenRect,
+    monitor: ScreenRect,
+    (width, height): (u32, u32),
+) -> Option<TextureRegion> {
+    let margin = DEFAULT_BLUR_HALO_PX as i32;
+    let reach = ScreenRect {
+        left: window.left.saturating_sub(margin),
+        top: window.top.saturating_sub(margin),
+        right: window.right.saturating_add(margin),
+        bottom: window.bottom.saturating_add(margin),
+    };
+    crop_screen_rect_to_texture(reach, monitor, width, height)
 }
 
 /// The middle of `area`, at most 4x4 pixels.
@@ -434,8 +510,168 @@ fn query_client_screen_rect(hwnd: Hwnd) -> Result<ScreenRect, CaptureError> {
 }
 
 #[cfg(test)]
+#[path = "tests/selfcheck_echo.rs"]
+mod selfcheck_echo;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn may_be_echo_only_when_every_area_in_reach_lies_inside_the_window() {
+        let xywh = ScreenRect::from_xywh;
+        let a = region;
+        let mon = xywh(0, 0, 1920, 1080);
+        // Frame pixels 100..300 on both axes, in reach 68..332.
+        let win = xywh(100, 100, 200, 200);
+        let clipped = xywh(-50, 100, 200, 200);
+        let left_mon = xywh(-1920, -100, 1920, 1080);
+        let on_left = xywh(-1820, 0, 200, 200);
+        #[rustfmt::skip]
+        let cases: &[(ScreenRect, ScreenRect, &[TextureRegion], bool)] = &[
+            (win, mon, &[], true),
+            (win, mon, &[a(100, 100, 200, 200)], true),
+            (win, mon, &[a(100, 100, 200, 50), a(100, 150, 200, 150)], true),
+            (win, mon, &[a(150, 150, 1, 1)], true),
+            (win, mon, &[a(100, 100, 1, 1), a(299, 299, 1, 1)], true),
+            // Out of reach, also next to it.
+            (win, mon, &[a(500, 500, 10, 10)], true),
+            (win, mon, &[a(332, 150, 5, 5), a(63, 150, 5, 5)], true),
+            (win, mon, &[a(100, 100, 200, 200), a(500, 500, 10, 10)], true),
+            // One pixel over each edge.
+            (win, mon, &[a(99, 150, 2, 1)], false),
+            (win, mon, &[a(150, 99, 1, 2)], false),
+            (win, mon, &[a(299, 150, 2, 1)], false),
+            (win, mon, &[a(150, 299, 1, 2)], false),
+            // Only in the margin.
+            (win, mon, &[a(68, 150, 1, 1)], false),
+            (win, mon, &[a(331, 150, 1, 1)], false),
+            (win, mon, &[a(150, 68, 1, 1)], false),
+            (win, mon, &[a(150, 331, 1, 1)], false),
+            (win, mon, &[a(100, 100, 200, 200), a(80, 80, 1, 1)], false),
+            (win, mon, &[a(0, 0, 1920, 1080)], false),
+            (win, mon, &[a(150, 150, u32::MAX, u32::MAX)], false),
+            // Cut by the monitor edge, and a monitor left of the primary one.
+            (clipped, mon, &[a(0, 150, 150, 10)], true),
+            (clipped, mon, &[a(149, 150, 2, 1)], false),
+            (on_left, left_mon, &[a(100, 100, 200, 200)], true),
+            (on_left, left_mon, &[a(99, 100, 1, 1)], false),
+        ];
+        for &(win, monitor, areas, expected) in cases {
+            let got = may_be_echo(Some(areas), win, monitor, (1920, 1080));
+            assert_eq!(got, expected, "{win:?} {areas:?}");
+        }
+        // A frame without a list, after a possible drop.
+        assert!(may_be_echo(None, win, mon, (1920, 1080)));
+    }
+
+    /// Half-open spans on one axis, as plain integers.
+    fn meet(a: (i64, i64), b: (i64, i64)) -> bool {
+        a.0 < b.1 && b.0 < a.1
+    }
+
+    #[test]
+    fn selfcheck_echo_rule_and_region_match_interval_arithmetic() {
+        let (width, height) = (200u32, 160u32);
+        let offsets = [-33i64, -32, -31, -1, 0, 1, 31, 32, 33];
+        let mut checked = 0u32;
+        for (left, top, w, h) in [
+            (50, 40, 80, 60),
+            (0, 0, 200, 160),
+            (0, 0, 1, 1),
+            (199, 159, 1, 1),
+            (-20, 40, 50, 60),
+            (170, 140, 80, 60),
+            (40, -10, 60, 30),
+        ] {
+            // A monitor away from the origin.
+            let monitor = ScreenRect::from_xywh(-500, 70, 200, 160);
+            let win = ScreenRect::from_xywh(left - 500, top + 70, w, h);
+            let (left, top, w, h) = (i64::from(left), i64::from(top), i64::from(w), i64::from(h));
+            let inner = (
+                (left.max(0), (left + w).min(200)),
+                (top.max(0), (top + h).min(160)),
+            );
+            let reach = (
+                ((left - 32).max(0), (left + w + 32).min(200)),
+                ((top - 32).max(0), (top + h + 32).min(160)),
+            );
+            let got = behind_window(win, monitor, (width, height)).expect("on the monitor");
+            let got_spans = (
+                (i64::from(got.x), i64::from(got.x + got.width)),
+                (i64::from(got.y), i64::from(got.y + got.height)),
+            );
+            assert_eq!(got_spans, reach, "{win:?}");
+            // Starts and ends on and around each edge of the window.
+            let spans = |(lo, hi): (i64, i64)| {
+                let points: Vec<i64> = offsets
+                    .iter()
+                    .flat_map(|o| [lo + o, hi + o])
+                    .filter(|&p| p >= 0)
+                    .collect();
+                let mut spans = Vec::new();
+                for &start in &points {
+                    spans.extend(
+                        points
+                            .iter()
+                            .filter(|&&end| end > start)
+                            .map(|&end| (start, end)),
+                    );
+                }
+                spans.sort_unstable();
+                spans.dedup();
+                spans
+            };
+            let (xs, ys) = (spans(inner.0), spans(inner.1));
+            for x in xs.iter().step_by(3) {
+                for y in ys.iter().step_by(3) {
+                    let area = region(
+                        x.0 as u32,
+                        y.0 as u32,
+                        (x.1 - x.0) as u32,
+                        (y.1 - y.0) as u32,
+                    );
+                    let inside = x.0 >= inner.0.0
+                        && x.1 <= inner.0.1
+                        && y.0 >= inner.1.0
+                        && y.1 <= inner.1.1;
+                    let expected = inside || !(meet(*x, reach.0) && meet(*y, reach.1));
+                    // Alone, and after an area that is fine.
+                    let good = region(
+                        inner.0.0 as u32,
+                        inner.1.0 as u32,
+                        (inner.0.1 - inner.0.0) as u32,
+                        (inner.1.1 - inner.1.0) as u32,
+                    );
+                    for areas in [vec![area], vec![good, area], vec![area, good]] {
+                        let got = may_be_echo(Some(&areas), win, monitor, (width, height));
+                        assert_eq!(got, expected, "{win:?} {areas:?}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 20_000, "{checked}");
+    }
+
+    #[test]
+    fn behind_window_is_the_window_with_the_blur_margin_inside_the_frame() {
+        let xywh = ScreenRect::from_xywh;
+        let mon = xywh(0, 0, 1920, 1080);
+        #[rustfmt::skip]
+        let cases = [
+            (xywh(100, 100, 200, 200), mon, Some(region(68, 68, 264, 264))),
+            (xywh(0, 0, 200, 200), mon, Some(region(0, 0, 232, 232))),
+            (xywh(1720, 880, 200, 200), mon, Some(region(1688, 848, 232, 232))),
+            (mon, mon, Some(region(0, 0, 1920, 1080))),
+            (xywh(-1820, 0, 200, 200), xywh(-1920, -100, 1920, 1080), Some(region(68, 68, 264, 264))),
+            (xywh(5000, 0, 200, 200), mon, None),
+        ];
+        for (win, monitor, expected) in cases {
+            let got = behind_window(win, monitor, (1920, 1080));
+            assert_eq!(got, expected, "{win:?}");
+        }
+    }
 
     #[test]
     fn glass_options_defaults_to_liquid_preset_with_cursor_sheen() {
