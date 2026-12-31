@@ -1,7 +1,7 @@
 # Tasks
 
 ## 1. Settings
-- [ ] 1.1 When a pane is solid, and its colour (units/01-solid.md)
+- [x] 1.1 When a pane is solid, and its colour (units/01-solid.md)
 - [ ] 1.1b Solid backdrop colour in the shader and renderer (units/01b-solid-shader.md)
 - [ ] 1.2 The engine follows the settings (units/02-follow.md)
 - [ ] 1.3 No animations when switched off (units/03-still.md)

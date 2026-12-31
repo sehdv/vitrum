@@ -1,6 +1,7 @@
 //! Windows system theme, transparency, high-contrast, and accent color preferences.
 
 use windows::Win32::Graphics::Dwm::DwmGetColorizationColor;
+use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, GetSysColor};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -58,6 +59,19 @@ pub fn decode_argb_colorization(argb: u32) -> [f32; 3] {
     let g = ((argb >> 8) & 0xFF) as f32 / 255.0;
     let b = (argb & 0xFF) as f32 / 255.0;
     [r, g, b]
+}
+
+/// A GDI `COLORREF` is `0x00BBGGRR`, the reverse of the colorization order.
+fn decode_colorref(colorref: u32) -> [f32; 3] {
+    let [b, g, r] = decode_argb_colorization(colorref);
+    [r, g, b]
+}
+
+/// The system's window background colour as sRGB display values.
+#[must_use]
+pub fn query_window_rgb() -> [f32; 3] {
+    // SAFETY: `GetSysColor` takes an index by value and has no preconditions.
+    decode_colorref(unsafe { GetSysColor(COLOR_WINDOW) })
 }
 
 fn read_hkcu_personalize_dword(value_name: &str) -> Option<u32> {
@@ -162,6 +176,27 @@ pub fn effective_look_for_prefs(base: LookParams, prefs: SystemGlassPrefs) -> Lo
     }
 }
 
+/// The opaque colour a pane must show in place of the backdrop, or `None` if it stays glass.
+///
+/// High contrast gives the window colour. Transparency off gives the look's own tint colour.
+#[must_use]
+pub fn solid_backdrop_for_prefs(
+    mut look: LookParams,
+    prefs: SystemGlassPrefs,
+    window_rgb: [f32; 3],
+) -> Option<[f32; 3]> {
+    if prefs.high_contrast {
+        look.tint_color = Some(window_rgb);
+    } else if prefs.transparency_enabled {
+        return None;
+    }
+    if look.tone == ToneMode::Auto {
+        look.tone = prefs.preferred_tone();
+    }
+    // `resolve` picks the tone's base colour and bounds hostile values; a tint colour ignores luma.
+    Some(look.resolve(0.5).tint_rgb)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,6 +218,22 @@ mod tests {
         assert_eq!(adapted.refraction, 0.0);
         assert_eq!(adapted.dispersion, 0.0);
         assert!(adapted.tint >= 0.88);
+    }
+
+    #[test]
+    fn colorref_is_read_as_bgr() {
+        for (colorref, [r, g, b]) in [
+            (0x0000_0000, [0, 0, 0]),
+            (0x00FF_FFFF, [255, 255, 255]),
+            (0x0000_00FF, [255, 0, 0]),
+            (0x0000_FF00, [0, 255, 0]),
+            (0x00FF_0000, [0, 0, 255]),
+            (0x0030_2010, [16, 32, 48]),
+            (0xAB30_2010, [16, 32, 48]),
+        ] {
+            let want = [r, g, b].map(|v: u8| f32::from(v) / 255.0);
+            assert_eq!(decode_colorref(colorref), want, "{colorref:#010x}");
+        }
     }
 
     #[test]
