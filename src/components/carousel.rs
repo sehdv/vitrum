@@ -50,6 +50,12 @@ impl GlassCarousel {
         }
     }
 
+    /// Returns the number of pages, at least 1.
+    #[must_use]
+    pub fn page_count(&self) -> usize {
+        self.page_count
+    }
+
     /// Navigates to page `index` (clamped), cancelling any drag.
     pub fn select(&mut self, index: usize) {
         self.drag = None;
