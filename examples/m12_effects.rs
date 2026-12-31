@@ -12,9 +12,10 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
-    RegisterClassW, SW_SHOWNOACTIVATE, ShowWindow, TranslateMessage, WNDCLASSW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, IsWindow, MSG, PM_REMOVE,
+    PeekMessageW, RegisterClassW, SW_SHOWNOACTIVATE, ShowWindow, TranslateMessage, WNDCLASSW,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_VISIBLE,
 };
 use windows_core::{PCWSTR, w};
 
@@ -144,21 +145,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     engine.set_vibrancy(theme.vibrancy);
     // Before the first frame, so that it already shows the first scene.
     show(&engine, hwnd, theme.look, scenes[0]);
+    // A closed window ends the run; that is not a failure.
+    // SAFETY: `IsWindow` accepts any HWND value.
+    let open = || unsafe { IsWindow(Some(win.0)) }.as_bool();
     let attached = Instant::now();
-    while engine.metrics().frames_rendered == 0 && attached.elapsed() < Duration::from_secs(3) {
+    while open()
+        && engine.metrics().frames_rendered == 0
+        && attached.elapsed() < Duration::from_secs(3)
+    {
         pump_messages();
         std::thread::sleep(Duration::from_millis(16));
     }
 
     let secs = SCENE_SECS + if solo { HOLD_SECS } else { 0.0 };
     for &scene in scenes {
+        if !open() {
+            break;
+        }
         println!("M12 scene: {scene}");
         show(&engine, hwnd, theme.look, scene);
         let start = Instant::now();
-        while start.elapsed().as_secs_f32() < secs {
+        while open() && start.elapsed().as_secs_f32() < secs {
             pump_messages();
             std::thread::sleep(Duration::from_millis(16));
         }
+    }
+
+    if !open() {
+        engine.detach(hwnd);
+        return Ok(());
     }
 
     let status = engine.status(hwnd);
