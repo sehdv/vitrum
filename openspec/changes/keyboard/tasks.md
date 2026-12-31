@@ -29,7 +29,7 @@
 - [x] 2.24 context_bar (units/26)
 - [x] 2.25 split_pane (units/27)
 - [x] 2.26 tree_row (units/28)
-- [ ] 2.27 breadcrumb (units/29)
+- [x] 2.27 breadcrumb (units/29)
 - [ ] 2.28 timeline (units/30)
 - [ ] 2.29 popover (units/31)
 - [ ] 2.30 modal (units/32)
