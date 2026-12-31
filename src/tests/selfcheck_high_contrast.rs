@@ -189,7 +189,9 @@ fn middle_row(
         std::slice::from_raw_parts(mapped.pData.cast::<u8>().add(start), SIZE as usize * 4)
     };
     let row = row
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         // The soft pixel at the pane's rim is premultiplied; take the colour out of it.
         .map(|p| [p[2], p[1], p[0]].map(|c| f32::from(c) / f32::from(p[3].max(1))))
         .collect();
