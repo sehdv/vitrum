@@ -177,8 +177,10 @@ fn large_pictures_are_scaled_to_4096() {
         assert_eq!((image.width(), image.height()), want, "{w}x{h}");
         let off = image
             .bgra()
-            .chunks_exact(4)
-            .find(|p| *p != [10, 120, 240, 255]);
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .find(|p| **p != [10, 120, 240, 255]);
         assert_eq!(off, None, "{w}x{h}");
     }
 }
@@ -474,7 +476,9 @@ fn scaling_keeps_places_and_alpha() {
     let want = BackdropImage::from_bgra(1, 1, &pixel).expect("valid");
     let off = image
         .bgra()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .find(|p| p.iter().zip(want.bgra()).any(|(&a, &b)| a.abs_diff(b) > 1));
     assert_eq!(off, None);
 }
@@ -590,6 +594,7 @@ fn windows_ways_of_writing_a_path() {
     permissions.set_readonly(true);
     fs::set_permissions(&path, permissions.clone()).expect("read only");
     let read_only = BackdropImage::from_file(&path);
+    #[allow(clippy::permissions_set_readonly_false)] // Windows only: no one gains rights.
     permissions.set_readonly(false);
     fs::set_permissions(&path, permissions).expect("writable again");
     assert!(read_only.is_ok(), "{read_only:?}");
