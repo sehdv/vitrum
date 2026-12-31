@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SA
 const SIZE: u32 = 256;
 const ANGLES: [f32; 4] = [0.0, 17.0, 30.0, 45.0];
 /// The widest taper of the hammered dents, in cells.
-const BAND: f32 = 0.12;
+const BAND: f32 = 0.24;
 
 /// No tint, highlights, grain, frost or refraction: the output is the sampled backdrop.
 fn neutral() -> ResolvedLook {
