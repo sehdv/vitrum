@@ -1,6 +1,7 @@
 //! Horizontal liquid-glass navigation bar with a morphing active-item refractive lens.
 
 use crate::components::{PointerEvent, UiRect};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::SpringRect;
 
@@ -82,6 +83,22 @@ impl GlassNavbar {
                 None
             }
         }
+    }
+
+    /// Moves the active item: Left and Right to the previous and next one (both
+    /// wrap), Home/End to the first and last. Returns the new index, or `None`
+    /// when the active item does not change.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<usize> {
+        let last = self.item_rects.len() - 1;
+        let index = match key {
+            KeyCode::Left => self.active.checked_sub(1).unwrap_or(last),
+            KeyCode::Right if self.active == last => 0,
+            KeyCode::Right => self.active + 1,
+            KeyCode::Home => 0,
+            KeyCode::End => last,
+            _ => return None,
+        };
+        self.set_active(index).then_some(index)
     }
 
     /// Advances the morphing lens spring by `dt_secs`. Returns `true` while animating.

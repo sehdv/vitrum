@@ -1,6 +1,7 @@
 //! Multi-slot liquid-glass status bar with clickable pill segments.
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -73,6 +74,31 @@ impl GlassStatusBar {
             }
             PointerEvent::Up { .. } => None,
         }
+    }
+
+    /// Processes a key. Arrows, Home and End move the hover in on-screen order;
+    /// Enter and Space return `Some(index)` of the hovered pill, as a click does.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<usize> {
+        if matches!(key, KeyCode::Enter | KeyCode::Space) {
+            return self.hovered;
+        }
+        // Stable sort: push order is kept within a slot.
+        let mut order: Vec<usize> = (0..self.items.len()).collect();
+        order.sort_by_key(|&i| self.items[i].slot as u8);
+        let last = order.len().checked_sub(1)?;
+        let at = self
+            .hovered
+            .and_then(|h| order.iter().position(|&i| i == h));
+        let next = match key {
+            KeyCode::Home => 0,
+            KeyCode::End => last,
+            KeyCode::Right => at.map_or(0, |p| (p + 1) % order.len()),
+            KeyCode::Left => at.and_then(|p| p.checked_sub(1)).unwrap_or(last),
+            _ => return None,
+        };
+        self.hovered = Some(order[next]);
+        self.sync_targets();
+        None
     }
 
     /// Advances pill hover springs by `dt_secs`. Returns `true` while animating.

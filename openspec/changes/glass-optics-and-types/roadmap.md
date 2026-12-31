@@ -37,3 +37,4 @@ Rules learnt so far: in-crate GPU tests live in src/tests/selfcheck_*.rs behind 
 - window_uv_rect stretches the crop over the whole window when a window is partly off the monitor.
 - LookTransition::transition_to restarts on every call when the target holds NaN.
 - TransitionGlobalLook starts from the default look when no global look is set (src/engine.rs:564).
+- Lenses are lost when a window changes monitor or its renderer is rebuilt: ManagedWindow keeps the options but not the lens bank (src/engine.rs:305, :327).

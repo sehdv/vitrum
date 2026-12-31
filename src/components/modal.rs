@@ -1,6 +1,7 @@
 //! Centered liquid-glass modal dialog with spring scale-in, backdrop dim, and outside-click dismiss.
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -48,6 +49,15 @@ impl GlassModal {
             }
         }
         false
+    }
+
+    /// Dismisses an open modal on `Escape`, like an outside click. Returns `true` if dismissed.
+    pub fn on_key(&mut self, key: KeyCode) -> bool {
+        if !self.open || key != KeyCode::Escape {
+            return false;
+        }
+        self.set_open(false);
+        true
     }
 
     /// Advances the reveal spring by `dt_secs`. Returns `true` while animating.

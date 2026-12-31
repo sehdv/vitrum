@@ -56,6 +56,9 @@ impl GlassTabStrip {
             return false;
         }
         self.tab_count -= 1;
+        if index < self.active {
+            self.active -= 1;
+        }
         if self.active >= self.tab_count {
             self.active = self.tab_count - 1;
         }
