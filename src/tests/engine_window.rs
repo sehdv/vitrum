@@ -7,6 +7,7 @@ pub(super) fn window_without_renderer(frame_counter: u64) -> ManagedWindow {
     ManagedWindow {
         renderer: None,
         options: GlassOptions::default(),
+        lenses: [None; MAX_LENSES],
         tracker: BackdropTracker::default(),
         monitor: MonitorTracker::default(),
         recovery: RecoveryBackoff::default(),
