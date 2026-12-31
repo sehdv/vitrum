@@ -107,6 +107,11 @@ cbuffer GlassConstants : register(b0) {
     GpuLens lenses[MAX_LENSES];
 };
 
+// b1 is left to the effect constants.
+cbuffer OutlineConstants : register(b2) {
+    float4 outline; // rgb = colour, w = width in px; 0 = none
+};
+
 Texture2D    sharp_tex : register(t0);
 Texture2D    blur_tex  : register(t1);
 SamplerState lin_smp   : register(s0);
@@ -648,6 +653,25 @@ float4 ps_glass(PsIn i) : SV_Target {
             if (alpha > 0.001) {
                 col = draw_lens(col, v, alpha, i.uv, inv_win, frost, refraction, dispersion, rim_light);
             }
+        }
+
+        // High-contrast outline: solid over everything, inwards from the pane's edge.
+        if (outline.w > 0.0) {
+            // `d` measures squircle corners in their own norm. Divided by its gradient
+            // length it is close to px, so the width is the same all the way round.
+            float power = shape_params.y;
+            float2 o = max(abs(p) - (shape_rect.zw - radius), 0.0);
+            // Scaled by the longer part, so that a tiny `o` keeps its direction.
+            float2 u = o / max(max(o.x, o.y), 1e-20);
+            float2 unit = u / pow(max(pow(u.x, power) + pow(u.y, power), 1.0), 1.0 / power);
+            float slope = any(o > 0.0) && abs(power - 2.0) >= 0.05
+                ? length(pow(unit, power - 1.0))
+                : 1.0;
+            // No point is further in than it is from a straight side's line.
+            float2 side = abs(p) - shape_rect.zw;
+            float depth = max(d / slope, max(side.x, side.y));
+            float cover = saturate(depth + outline.w + 0.5) * presence;
+            col = cover >= 1.0 ? outline.rgb : lerp(col, outline.rgb, cover);
         }
 
         // Premultiplied alpha compositing over drop shadow.
