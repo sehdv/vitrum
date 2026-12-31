@@ -11,7 +11,7 @@
 - [x] 2.2 Window adapter (units/05-adapter.md)
 - [x] 2.3 Values: slider, range slider, dial, stepper, rating, volume and similar (units/06-values.md)
 - [x] 2.4 Choices: checkbox, switch, radio, select, tabs and similar (units/07-choices.md)
-- [ ] 2.5 Actions and containers: button, chip, navigation, modal and similar (units/08-containers.md)
+- [x] 2.5 Actions and containers: button, chip, navigation, modal and similar (units/08-containers.md)
 
 ## 3. Finish
 - [ ] 3.1 High-contrast outline (after the shader work is merged in)
