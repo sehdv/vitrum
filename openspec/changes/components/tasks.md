@@ -13,7 +13,7 @@
 - [ ] 2.3 Scroll area (units/08-scroll-area.md)
 - [ ] 2.4 Table (units/09-table.md)
 - [ ] 2.5 Text area (units/10-text-area.md)
-- [ ] 2.6 Pill input uses the text editing (units/11-pill-input.md)
+- [x] 2.6 Pill input uses the text editing (units/11-pill-input.md)
 
 ## 3. Finish
 - [ ] 3.1 README and showcase
