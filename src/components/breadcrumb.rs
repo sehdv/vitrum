@@ -40,6 +40,12 @@ impl GlassBreadcrumb {
         }
     }
 
+    /// Number of crumbs.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.item_rects.len()
+    }
+
     /// Processes pointer input. Returns `Some(crumb_index)` when a breadcrumb segment is clicked.
     pub fn on_pointer(&mut self, event: PointerEvent) -> Option<usize> {
         match event {
