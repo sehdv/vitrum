@@ -1,7 +1,7 @@
 # Tasks
 
 ## 1. Parts
-- [ ] 1.1 Watch rules (units/01-watch.md)
+- [x] 1.1 Watch rules (units/01-watch.md)
 - [ ] 1.2 Grid values, ink and calmest spot (units/02-grid.md)
 - [ ] 1.3 Calm pass (units/04-calm-pass.md)
 - [ ] 1.4 Grid reading on the GPU (units/05-grid-reader.md)
