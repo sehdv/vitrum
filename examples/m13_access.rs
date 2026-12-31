@@ -104,6 +104,12 @@ pub struct App {
     focus: FocusManager,
 }
 
+impl Default for App {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl App {
     pub fn new() -> Self {
         let mut focus = FocusManager::new();
