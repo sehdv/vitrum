@@ -210,8 +210,24 @@ mod selfcheck_rim_optics;
 mod selfcheck_corners;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_merge.rs"]
+mod selfcheck_merge;
+
+#[cfg(test)]
 #[path = "tests/selfcheck_relief.rs"]
 mod selfcheck_relief;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_relief_creases.rs"]
+mod selfcheck_relief_creases;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_relief_dispersion.rs"]
+mod selfcheck_relief_dispersion;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_presence.rs"]
+mod selfcheck_presence;
 
 #[cfg(test)]
 mod tests {
