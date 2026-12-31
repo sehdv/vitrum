@@ -233,14 +233,16 @@ fn wave(p: [f32; 2], phase: f32) -> f32 {
         / 3.0
 }
 
-/// How far each of `[b, g, r]` moves towards 0.75.
-fn weights(film: [f32; 4], presence: f32, p: [f32; 2], edge: f32) -> [f32; 3] {
+/// How far the film blends, and the colour `[b, g, r]` it blends towards.
+fn film_at(film: [f32; 4], presence: f32, p: [f32; 2], edge: f32) -> (f32, [f32; 3]) {
     let [strength, nm, variation, phase] = film;
     let sin_t = 0.9 * edge / 1.33;
     let cos_t = (1.0 - sin_t * sin_t).sqrt();
     let d = nm * (1.0 + variation * wave(p, phase));
     let a = strength * presence * (0.18 + 0.62 * edge * edge);
-    [465.0, 532.0, 630.0].map(|lambda| a * (TAU * 1.33 * d * cos_t / lambda).sin().powi(2))
+    let colour =
+        [465.0, 532.0, 630.0].map(|lambda| (TAU * 1.33 * d * cos_t / lambda).sin().powi(2));
+    (0.75 * a, colour)
 }
 
 /// `got` is `base`, the same scene without film, moved as the formula says. Returns how many
@@ -251,9 +253,10 @@ fn assert_formula(got: &[u8], base: &[u8], film: [f32; 4], scene: Scene) -> usiz
     } = scene;
     let mut compared = 0;
     for (x, y, i, p, edge) in inside(shape) {
-        for (c, k) in weights(film, presence, p, edge).iter().enumerate() {
+        let (k, colour) = film_at(film, presence, p, edge);
+        for (c, target) in colour.iter().enumerate() {
             let from = f32::from(base[i + c]);
-            let want = from + (0.75 * 255.0 - from) * k;
+            let want = from + (target * 255.0 - from) * k;
             assert!(
                 (f32::from(got[i + c]) - want).abs() <= 1.5,
                 "film {film:?} presence {presence} channel {c} at ({x},{y}): got {} want {want}",

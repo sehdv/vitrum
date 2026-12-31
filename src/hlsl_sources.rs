@@ -636,7 +636,8 @@ float4 ps_glass(PsIn i) : SV_Target {
             float3 r = sin(6.2831853 * 1.33 * nm * sqrt(1.0 - sin_t * sin_t)
                 / float3(630.0, 532.0, 465.0));
             float a = effect_film.x * liquid.w * (0.18 + 0.62 * edge_t * edge_t);
-            col = lerp(col, float3(0.75, 0.75, 0.75), a * r * r);
+            // Towards the film's own colours, so it shows on every backdrop, grey ones too.
+            col = col + 0.75 * a * (r * r - col);
         }
 
         // Directional top-left warm key + subtle bottom-right cool bounce rim + Schlick Fresnel.

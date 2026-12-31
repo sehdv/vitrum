@@ -271,6 +271,10 @@ mod selfcheck_effect_buffer;
 mod selfcheck_effect_film;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_effect_film_light.rs"]
+mod selfcheck_effect_film_light;
+
+#[cfg(test)]
 #[path = "tests/selfcheck_effect_caustics.rs"]
 mod selfcheck_effect_caustics;
 
