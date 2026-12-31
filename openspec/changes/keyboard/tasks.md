@@ -45,4 +45,4 @@
 - [x] 2.40 Closing a tab keeps the selection (units/42)
 
 ## 3. Documentation
-- [ ] 3.1 README
+- [x] 3.1 README
