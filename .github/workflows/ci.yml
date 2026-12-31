@@ -56,7 +56,7 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Rust clippy (-D warnings)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --keep-going -- -D warnings
 
   test:
     name: test (${{ matrix.suite }})
