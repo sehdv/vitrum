@@ -131,6 +131,12 @@ impl GlassRangeSlider {
         a || b
     }
 
+    /// Returns the smallest distance between the handles, on the `[0, 1]` track.
+    #[must_use]
+    pub fn min_gap(&self) -> f32 {
+        self.min_gap
+    }
+
     /// Returns the current normalized `(low, high)` range.
     #[must_use]
     pub fn range(&self) -> (f32, f32) {
