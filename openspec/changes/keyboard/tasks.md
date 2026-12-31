@@ -21,7 +21,7 @@
 - [x] 2.16 chip (units/18)
 - [x] 2.17 dock (units/19)
 - [x] 2.18 navbar (units/20)
-- [ ] 2.19 sidebar (units/21)
+- [x] 2.19 sidebar (units/21)
 - [ ] 2.20 compare_slider (units/22)
 - [ ] 2.21 contrast_slider (units/23)
 - [ ] 2.22 color_swatch (units/24)
