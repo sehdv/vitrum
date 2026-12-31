@@ -218,6 +218,15 @@ impl GlassScrollArea {
             .collect()
     }
 
+    /// Whether a press at this point goes to a bar and not to the content.
+    pub(crate) fn bar_at(&self, x: f32, y: f32) -> bool {
+        // A faded bar leaves the press to the content, so that a touch cannot hit it unseen.
+        self.bounds.hit_test(x, y, 0.0)
+            && self
+                .strip_at([x, y])
+                .is_some_and(|axis| self.opacity(axis) > 0.0)
+    }
+
     fn view(&self) -> [f32; 2] {
         [self.bounds.width, self.bounds.height]
     }
@@ -332,10 +341,11 @@ impl GlassScrollArea {
         {
             return false;
         }
-        // A faded bar leaves the press to the content, so that a touch cannot hit it unseen.
-        let strip = self
-            .strip_at(point)
-            .filter(|&axis| self.opacity(axis) > 0.0);
+        let strip = if self.bar_at(point[0], point[1]) {
+            self.strip_at(point)
+        } else {
+            None
+        };
         if let Some((axis, bar)) = strip.and_then(|axis| Some((axis, self.bar(axis)?))) {
             self.hover[axis] = true;
             let at = point[axis];

@@ -8,6 +8,8 @@ Stop rule: report a wrong or unclear spec instead of guessing.
 
 Uses GlassScrollArea (unit 08): read its real API first.
 
+`GlassScrollArea::thumb(axis)` takes a `PaginationAxis`. Tests start at once; there is no build lock.
+
 ## Produces
 - `GlassTable::new(bounds: UiRect, columns: Vec<f32>, rows: usize, row_height: f32, header_height: f32)`
 - `set_rows(usize)`, `visible_rows() -> Range<usize>`, `row_bounds(i) -> UiRect`, `column_bounds(c) -> UiRect`, `selected() -> &BTreeSet<usize>`, `focused() -> Option<usize>`, `sort() -> Option<(usize, bool)>` (column, ascending)
