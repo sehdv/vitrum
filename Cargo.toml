@@ -9,6 +9,8 @@ readme = "README.md"
 keywords = ["windows", "glass", "directcomposition", "blur", "d3d11"]
 categories = ["gui", "os::windows-apis", "rendering"]
 
+[workspace]
+members = ["crates/vitrum-capi"]
 
 [dependencies]
 log = "0.4"
