@@ -60,10 +60,17 @@ impl Spring1D {
         let new_x = (x0 + (v0 + w * x0) * dt) * exp;
         let new_v = (v0 - (v0 + w * x0) * w * dt) * exp;
 
-        self.value = self.target + new_x;
+        let value = self.target + new_x;
+        // Far from zero the last movements round away in f32, so the value stops short.
+        // shortcut: a small `omega * dt` on a far target can still stick (omega 22 at 1 ms: past
+        // about 68 000; omega 8 at 0.1 ms: past 4 000). Widen the bounds if that gets used.
+        let stuck = value == self.value
+            && (value - self.target).abs() <= 256.0 * f32::EPSILON * self.target.abs()
+            && new_v.abs() < 1.0;
+        self.value = value;
         self.velocity = new_v;
 
-        if self.is_settled() {
+        if stuck || self.is_settled() {
             self.value = self.target;
             self.velocity = 0.0;
             false

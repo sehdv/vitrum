@@ -2,15 +2,37 @@
 
 use crate::components::{PointerEvent, UiRect, finite_or};
 use crate::lens::LensSpec;
+use crate::momentum::{Deceleration, Momentum, VelocityTracker, rubber_band};
 use crate::spring::Spring1D;
 
-/// Horizontal paginated liquid-glass card carousel with clickable page indicator dots.
+/// Horizontal movement that turns a press into a drag.
+const DRAG_SLOP_PX: f32 = 6.0;
+/// Release speed limit, so the spring overshoots by less than one page.
+const MAX_PAGES_PER_SEC: f32 = 50.0;
+
+/// A held pointer that may drag the pages.
+#[derive(Debug, Clone, Copy)]
+struct Drag {
+    down_x: f32,
+    x: f32,
+    /// Active page before the Down.
+    page: usize,
+    /// Offset before the Down, if the Down changed the page.
+    saved: Option<f32>,
+    /// Offset without rubber band where the drag began; `None` until it starts.
+    from: Option<f32>,
+}
+
+/// Horizontal paginated liquid-glass card carousel with swipe and clickable page indicator dots.
 #[derive(Debug, Clone)]
 pub struct GlassCarousel {
     bounds: UiRect,
     page_count: usize,
     active: usize,
     scroll_page: Spring1D,
+    drag: Option<Drag>,
+    /// Samples the shown offset in px.
+    tracker: VelocityTracker,
 }
 
 impl GlassCarousel {
@@ -22,11 +44,14 @@ impl GlassCarousel {
             page_count: page_count.max(1),
             active: 0,
             scroll_page: Spring1D::new(0.0, 20.0),
+            drag: None,
+            tracker: VelocityTracker::default(),
         }
     }
 
-    /// Navigates to page `index` (clamped).
+    /// Navigates to page `index` (clamped), cancelling any drag.
     pub fn select(&mut self, index: usize) {
+        self.drag = None;
         self.active = index.min(self.page_count - 1);
         self.scroll_page.set_target(self.active as f32);
     }
@@ -46,11 +71,34 @@ impl GlassCarousel {
         self.select(prev);
     }
 
-    /// Processes pointer clicks on bottom indicator dots or left/right navigation zones.
+    /// Processes clicks on the indicator dots and side zones, and horizontal swipes.
+    ///
+    /// Returns the active page after a click, or when the event changed it.
     pub fn on_pointer(&mut self, event: PointerEvent) -> Option<usize> {
-        let PointerEvent::Down { x, y } = event else {
-            return None;
+        let before = self.active;
+        let clicked = match event {
+            PointerEvent::Down { x, y } => {
+                self.release();
+                self.press(x, y)
+            }
+            PointerEvent::Move { x, .. } => {
+                self.drag_to(x);
+                None
+            }
+            PointerEvent::Up { x, .. } => {
+                self.drag_to(x);
+                self.release();
+                None
+            }
+            PointerEvent::Leave => {
+                self.release();
+                None
+            }
         };
+        clicked.or((self.active != before).then_some(self.active))
+    }
+
+    fn press(&mut self, x: f32, y: f32) -> Option<usize> {
         if !self.bounds.hit_test(x, y, 16.0) {
             return None;
         }
@@ -61,20 +109,104 @@ impl GlassCarousel {
                 return Some(self.active);
             }
         }
-        if x > self.bounds.x + 0.75 * self.bounds.width {
+        let (page, offset) = self.state();
+        let clicked = if x > self.bounds.x + 0.75 * self.bounds.width {
             self.next();
-            return Some(self.active);
-        }
-        if x < self.bounds.x + 0.25 * self.bounds.width {
+            Some(self.active)
+        } else if x < self.bounds.x + 0.25 * self.bounds.width {
             self.prev();
-            return Some(self.active);
+            Some(self.active)
+        } else {
+            None
+        };
+        if self.bounds.width > 0.0 && x.is_finite() {
+            self.drag = Some(Drag {
+                down_x: x,
+                x,
+                page,
+                saved: clicked.map(|_| offset),
+                from: None,
+            });
+            self.tracker.reset(offset * self.bounds.width);
         }
-        None
+        clicked
     }
 
-    /// Advances the page scroll spring by `dt_secs`. Returns `true` while sliding.
+    fn drag_to(&mut self, x: f32) {
+        let Some(mut drag) = self.drag else {
+            return;
+        };
+        if !x.is_finite() {
+            return;
+        }
+        drag.x = x;
+        if drag.from.is_none() && (x - drag.down_x).abs() >= DRAG_SLOP_PX {
+            drag.from = Some(self.origin(drag));
+            self.active = drag.page;
+        }
+        if drag.from.is_some() {
+            self.scroll_page.snap(self.shown(drag));
+        }
+        self.drag = Some(drag);
+    }
+
+    /// Ends the drag: the spring takes over towards the page the movement points at.
+    fn release(&mut self) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        if drag.from.is_none() {
+            return;
+        }
+        let (width, speed) = (self.bounds.width, self.tracker.velocity());
+        let rest = Momentum::new(0.0, speed, Deceleration::Fast).rest_position();
+        let last = (self.page_count - 1) as f32;
+        let target = (self.scroll_page.value + rest / width)
+            .round()
+            .clamp(drag.page.saturating_sub(1) as f32, drag.page as f32 + 1.0)
+            .clamp(0.0, last);
+        self.select(target as usize);
+        self.scroll_page.velocity =
+            finite_or(speed / width, 0.0).clamp(-MAX_PAGES_PER_SEC, MAX_PAGES_PER_SEC);
+    }
+
+    /// Offset without rubber band that the drag starts from.
+    fn origin(&self, drag: Drag) -> f32 {
+        let shown = drag.saved.unwrap_or(self.scroll_page.value);
+        let last = (self.page_count - 1) as f32;
+        let over = shown - shown.clamp(0.0, last);
+        // Inverse of `rubber_band` with a viewport of one page.
+        let banded = over.abs().min(0.99);
+        shown - over + (banded / (0.55 * (1.0 - banded))).copysign(over)
+    }
+
+    /// Offset on screen for the pointer position of `drag`.
+    fn shown(&self, drag: Drag) -> f32 {
+        let pages = ((drag.x - drag.down_x) / self.bounds.width).clamp(-1e9, 1e9);
+        let raw = drag.from.unwrap_or_else(|| self.origin(drag)) - pages;
+        let inside = raw.clamp(0.0, (self.page_count - 1) as f32);
+        inside + rubber_band(raw - inside, 1.0)
+    }
+
+    /// Advances the page scroll spring by `dt_secs`. Returns `true` while sliding or while
+    /// the pointer is held: the swipe velocity is measured between these steps.
     pub fn step(&mut self, dt_secs: f32) -> bool {
-        self.scroll_page.step(dt_secs)
+        let Some(drag) = self.drag else {
+            return self.slide(dt_secs);
+        };
+        if drag.from.is_none() {
+            self.slide(dt_secs);
+        }
+        self.tracker
+            .push(dt_secs, self.shown(drag) * self.bounds.width);
+        true
+    }
+
+    /// Steps the spring, never further than one page past either end.
+    fn slide(&mut self, dt_secs: f32) -> bool {
+        let moving = self.scroll_page.step(dt_secs);
+        self.scroll_page.value = self.scroll_page.value.clamp(-1.0, self.page_count as f32);
+        moving
     }
 
     /// Returns `(active_page, continuous_spring_offset)`.

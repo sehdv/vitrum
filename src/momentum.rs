@@ -127,6 +127,15 @@ impl Momentum {
         self.position_at(self.stop)
     }
 
+    /// Seconds from now until `position` is reached; `None` when it never is.
+    pub(crate) fn time_to(&self, position: f32) -> Option<f32> {
+        let distance = f64::from(position) - f64::from(self.start);
+        let secs = (distance * self.decay / f64::from(self.launch)).ln_1p() / self.decay;
+        (self.elapsed..=self.stop)
+            .contains(&secs)
+            .then(|| (secs - self.elapsed) as f32)
+    }
+
     fn is_moving(&self) -> bool {
         self.elapsed < self.stop
     }
