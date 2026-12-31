@@ -70,7 +70,9 @@ impl BackdropImage {
             return None;
         }
         let bgra = pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| {
                 let alpha = u16::from(p[3]);
                 let over = |i: usize| ((u16::from(p[i]) * alpha + 127) / 255) as u8;

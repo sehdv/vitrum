@@ -313,7 +313,7 @@ impl StillSource {
         // SAFETY: mapped above.
         unsafe { self.context.Unmap(&staging, 0) };
         if swap {
-            for pixel in pixels.chunks_exact_mut(4) {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
                 pixel.swap(0, 2);
             }
         }
@@ -697,7 +697,9 @@ mod tests {
                 DXGI_FORMAT_B8G8R8A8_UNORM => assert_eq!(read.expect("BGRA").1, bytes),
                 DXGI_FORMAT_R8G8B8A8_UNORM => {
                     let swapped: Vec<u8> = bytes
-                        .chunks_exact(4)
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
                         .flat_map(|p| [p[2], p[1], p[0], p[3]])
                         .collect();
                     assert_eq!(read.expect("RGBA").1, swapped);
