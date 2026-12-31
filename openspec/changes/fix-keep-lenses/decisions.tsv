@@ -1,0 +1,3 @@
+time	what	why	evidence	result
+2026-12-31	Attaching again drops the lenses	Keeps the behaviour apps have today	units/01-keep-lenses.md	engine tests green
+2026-12-31	No fade when a new renderer gets its lenses	They were already on screen before	lens tests in a real window	20 starts of 20 with glass

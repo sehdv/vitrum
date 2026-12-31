@@ -21,6 +21,291 @@ pub(super) fn count_rebuild(hwnd: Hwnd) {
     }
 }
 
+pub(super) type Lenses = [Option<LensSpec>; MAX_LENSES];
+
+/// One command to the worker, from tests that hold its state themselves.
+pub(super) fn handle(
+    cmd: EngineCmd,
+    windows: &mut HashMap<Hwnd, ManagedWindow>,
+    global_look: &mut Option<LookParams>,
+    transition: &mut LookTransition,
+    vibrancy: &mut f32,
+    shared: &Arc<RwLock<SharedSnapshot>>,
+) -> bool {
+    let mut looks = Looks {
+        vibrancy: *vibrancy,
+        ..settings()
+    };
+    let goes_on = handle_cmd(cmd, windows, global_look, transition, &mut looks, shared);
+    *vibrancy = looks.vibrancy;
+    goes_on
+}
+
+/// The renderer the worker makes for a window that keeps `lenses`.
+pub(super) fn renderer_with(
+    hwnd: Hwnd,
+    options: GlassOptions,
+    lenses: &Lenses,
+) -> Result<GlassRenderer, CaptureError> {
+    attach_renderer(hwnd, options, LiquidParams::default(), &settings(), lenses)
+}
+
+/// The window whose next drawn frame is probed, and the lenses it must hold.
+pub(super) static PROBE: std::sync::Mutex<Option<(isize, Lenses)>> = std::sync::Mutex::new(None);
+pub(super) static PROBED: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
+pub(super) fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Sets every slot to what it should already be: only a renderer that had exactly
+/// these lenses, in place and fully visible, has nothing to animate afterwards.
+pub(super) fn drew(hwnd: Hwnd, renderer: Option<&mut GlassRenderer>) {
+    let mut probe = lock(&PROBE);
+    if probe.is_some_and(|(asked, _)| asked == hwnd.0)
+        && let Some(renderer) = renderer
+        && let Some((_, want)) = probe.take()
+    {
+        for (slot, spec) in want.into_iter().enumerate() {
+            renderer.set_lens(slot, spec);
+        }
+        *lock(&PROBED) = Some(!renderer.is_animating());
+    }
+}
+
+/// A small window of our own, inside a 1024 x 768 screen.
+pub(super) struct TestWindow(windows::Win32::Foundation::HWND);
+
+impl TestWindow {
+    pub(super) fn hidden() -> Self {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST, WS_POPUP,
+        };
+        use windows_core::w;
+        // SAFETY: A system window class needs no registration; valid parameters.
+        let win = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST,
+                w!("STATIC"),
+                w!("vitrum-keep-lenses"),
+                WS_POPUP,
+                600,
+                400,
+                120,
+                80,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        Self(win.expect("create test HWND"))
+    }
+
+    pub(super) fn show(&self) {
+        use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
+        // SAFETY: Our own live window, on its own thread.
+        let _ = unsafe { ShowWindow(self.0, SW_SHOWNOACTIVATE) };
+    }
+
+    pub(super) fn hwnd(&self) -> Hwnd {
+        Hwnd::new(self.0.0 as isize).expect("non-null HWND")
+    }
+}
+
+impl Drop for TestWindow {
+    fn drop(&mut self) {
+        // SAFETY: Owned test window.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0) };
+    }
+}
+
+/// Returns once the engine has handled every command sent before: it answers for a
+/// window attached after them.
+pub(super) fn settle(engine: &GlassEngine) {
+    let marker = TestWindow::hidden();
+    let hwnd = marker.hwnd();
+    let patient = Duration::from_secs(60);
+    engine.attach(hwnd, GlassOptions::default());
+    assert!(wait_until(patient, || engine.status(hwnd).is_some()));
+    engine.detach(hwnd);
+    assert!(wait_until(patient, || engine.status(hwnd).is_none()));
+}
+
+// Every order of four commands, against a model that is one optional array.
+#[test]
+fn lenses_are_recorded_for_the_attached_window_only() {
+    #[derive(Debug, Clone, Copy)]
+    enum Op {
+        Set(usize, Option<f32>),
+        Snap(usize, Option<f32>),
+        Attach,
+        Detach,
+    }
+    const OPS: [Op; 10] = [
+        Op::Set(0, Some(1.0)),
+        Op::Set(0, None),
+        Op::Snap(0, Some(2.0)),
+        Op::Snap(0, None),
+        Op::Set(MAX_LENSES - 1, Some(3.0)),
+        Op::Set(MAX_LENSES, Some(4.0)),
+        Op::Snap(usize::MAX, Some(5.0)),
+        Op::Set(1, Some(6.0)),
+        Op::Attach,
+        Op::Detach,
+    ];
+    let lens = |x: f32| LensSpec::capsule(x, 2.0, 30.0, 20.0);
+
+    let (window, other) = (TestWindow::hidden(), TestWindow::hidden());
+    let (hwnd, other) = (window.hwnd(), other.hwnd());
+    let mut windows = HashMap::new();
+    let mut global_look = None;
+    let mut transition = LookTransition::new(LookParams::default());
+    let mut vibrancy = 0.0;
+    let shared = Arc::new(RwLock::new(SharedSnapshot::default()));
+    let mut send = |windows: &mut HashMap<Hwnd, ManagedWindow>, cmd| {
+        handle(
+            cmd,
+            windows,
+            &mut global_look,
+            &mut transition,
+            &mut vibrancy,
+            &shared,
+        )
+    };
+    let attach = |hwnd| EngineCmd::Attach {
+        hwnd,
+        options: GlassOptions::default(),
+    };
+    send(&mut windows, attach(other));
+    let spec = Some(lens(9.0));
+    send(
+        &mut windows,
+        EngineCmd::SetLens {
+            hwnd: other,
+            slot: 0,
+            spec,
+        },
+    );
+    let mut others: Lenses = [None; MAX_LENSES];
+    others[0] = spec;
+
+    for case in 0..OPS.len().pow(4) {
+        send(&mut windows, EngineCmd::Detach(hwnd));
+        let mut model: Option<Lenses> = None;
+        let ops = [0, 1, 2, 3].map(|i| OPS[case / OPS.len().pow(i) % OPS.len()]);
+        for op in ops {
+            let cmd = match op {
+                Op::Set(slot, x) => EngineCmd::SetLens {
+                    hwnd,
+                    slot,
+                    spec: x.map(lens),
+                },
+                Op::Snap(slot, x) => EngineCmd::SetLensSnapped {
+                    hwnd,
+                    slot,
+                    spec: x.map(lens),
+                },
+                Op::Attach => attach(hwnd),
+                Op::Detach => EngineCmd::Detach(hwnd),
+            };
+            send(&mut windows, cmd);
+            match op {
+                Op::Set(slot, x) | Op::Snap(slot, x) => {
+                    if let Some(kept) = model.as_mut().and_then(|m| m.get_mut(slot)) {
+                        *kept = x.map(lens);
+                    }
+                }
+                Op::Attach => model = Some([None; MAX_LENSES]),
+                Op::Detach => model = None,
+            }
+            assert_eq!(windows.get(&hwnd).map(|w| w.lenses), model, "{ops:?}");
+            assert_eq!(windows[&other].lenses, others, "{ops:?}");
+        }
+    }
+}
+
+// One test for all scenes: they share the switches above. Waits are generous because
+// Windows can hold up a capture.
+#[test]
+fn every_renderer_draws_with_the_recorded_lenses() {
+    let _switch = lock(&SWITCH);
+    let patient = Duration::from_secs(60);
+    let lens = |x: f32| LensSpec::capsule(x, 10.0, 30.0, 20.0);
+    let probe = |hwnd: Hwnd, want: Lenses| {
+        *lock(&PROBED) = None;
+        *lock(&PROBE) = Some((hwnd.0, want));
+    };
+    let probed = || {
+        assert!(wait_until(patient, || lock(&PROBED).is_some()), "no frame");
+        *lock(&PROBED)
+    };
+    let mut want: Lenses = [None; MAX_LENSES];
+    want[0] = Some(lens(5.0));
+    want[2] = Some(lens(40.0));
+    want[MAX_LENSES - 1] = Some(lens(80.0));
+
+    // Set while there is no renderer: the first frame has them, snapped.
+    let window = TestWindow::hidden();
+    let hwnd = window.hwnd();
+    let engine = GlassEngine::default();
+    engine.attach(hwnd, GlassOptions::default());
+    assert!(wait_until(patient, || engine.status(hwnd).is_some()));
+    engine.set_lens(hwnd, 0, Some(lens(60.0)));
+    engine.set_lens(hwnd, 0, want[0]);
+    engine.set_lens(hwnd, 1, Some(lens(20.0)));
+    engine.set_lens(hwnd, 1, None);
+    engine.set_lens_snapped(hwnd, 2, want[2]);
+    engine.set_lens(hwnd, 3, Some(lens(20.0)));
+    engine.set_lens_snapped(hwnd, 3, None);
+    engine.set_lens(hwnd, MAX_LENSES - 1, want[MAX_LENSES - 1]);
+    engine.set_lens(hwnd, MAX_LENSES, Some(lens(20.0)));
+    settle(&engine);
+    probe(hwnd, want);
+    window.show();
+    // Without WGC (headless runner) nothing is ever drawn: skip.
+    if !wait_until(patient, || lock(&PROBED).is_some()) {
+        assert_eq!(engine.metrics().frames_rendered, 0);
+        return;
+    }
+    assert_eq!(probed(), Some(true), "first frame");
+
+    // A renderer the loop makes anew, after a change and a removal.
+    STARVED.store(hwnd.0, SeqCst);
+    REBUILDS.store(0, SeqCst);
+    want[0] = Some(lens(50.0));
+    want[2] = None;
+    engine.set_lens(hwnd, 0, want[0]);
+    engine.set_lens(hwnd, 2, None);
+    assert!(wait_until(patient, || REBUILDS.load(SeqCst) > 0));
+    probe(hwnd, want);
+    STARVED.store(0, SeqCst);
+    assert_eq!(probed(), Some(true), "rebuilt renderer");
+    drop(engine);
+
+    // Set right after the attach of a shown window.
+    let engine = GlassEngine::default();
+    engine.attach(hwnd, GlassOptions::default());
+    for (slot, spec) in want.into_iter().enumerate() {
+        engine.set_lens_snapped(hwnd, slot, spec);
+    }
+    assert!(wait_until(patient, || engine.metrics().frames_rendered > 0));
+    settle(&engine);
+    probe(hwnd, want);
+    engine.set_cursor(hwnd, Some([10.0, 10.0]));
+    assert_eq!(probed(), Some(true), "attached renderer");
+
+    // A new attach is a new start.
+    engine.attach(hwnd, GlassOptions::default());
+    settle(&engine);
+    probe(hwnd, [None; MAX_LENSES]);
+    engine.set_cursor(hwnd, Some([20.0, 10.0]));
+    assert_eq!(probed(), Some(true), "attached again");
+}
+
 #[test]
 fn only_a_timeout_younger_than_the_limit_keeps_the_renderer() {
     let errors = [
@@ -46,7 +331,7 @@ fn only_a_timeout_younger_than_the_limit_keeps_the_renderer() {
     }
 }
 
-fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+pub(super) fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let start = Instant::now();
     while !done() {
         if start.elapsed() > limit {
@@ -512,9 +797,13 @@ fn attach_renderer_hands_liquid_to_the_new_renderer() {
     let win = LiquidWindow::new(true);
     for presence in [0.3, 0.0, 1.0] {
         let liquid = liquid_with_presence(presence);
-        let Ok(mut renderer) =
-            attach_renderer(win.hwnd(), GlassOptions::default(), liquid, &settings())
-        else {
+        let Ok(mut renderer) = attach_renderer(
+            win.hwnd(),
+            GlassOptions::default(),
+            liquid,
+            &settings(),
+            &[None; MAX_LENSES],
+        ) else {
             eprintln!("SKIP presence={presence}: capture unavailable");
             return;
         };
