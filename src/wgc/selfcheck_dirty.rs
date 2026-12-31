@@ -72,8 +72,12 @@ fn every_short_drain_matches_the_rule() {
         let size = drain[drain.len() - 1].0;
         let same_size = drain.iter().all(|f| f.0 == size);
         let all_listed = drain.iter().all(|f| f.1.is_some());
-        let expected = (same_size && all_listed)
-            .then(|| drain.iter().flat_map(|f| f.1.clone().unwrap()).collect());
+        let expected = (same_size && all_listed).then(|| {
+            drain
+                .iter()
+                .flat_map(|f| f.1.clone().expect("listed"))
+                .collect()
+        });
         // A single frame is passed through as it is.
         assert_eq!(join_all(drain), (size, expected), "{drain:?}");
     }

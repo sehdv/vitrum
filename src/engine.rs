@@ -753,6 +753,10 @@ fn publish_snapshot(
 }
 
 #[cfg(test)]
+#[path = "tests/engine_window.rs"]
+mod engine_window;
+
+#[cfg(test)]
 #[path = "selfcheck_last_reading.rs"]
 mod selfcheck_last_reading;
 
