@@ -8,7 +8,7 @@
 - [ ] 1.5 Moving grain in the shader (units/05-grain.md)
 
 ## 2. Use
-- [ ] 2.1 Renderer (units/06-renderer.md)
+- [x] 2.1 Renderer (units/06-renderer.md)
 - [ ] 2.2 Engine (units/07-engine.md)
 - [ ] 2.3 README section and a showcase switch
 
