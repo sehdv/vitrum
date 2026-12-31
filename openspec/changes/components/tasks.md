@@ -10,7 +10,7 @@
 ## 2. Built on them
 - [x] 2.1 Menu bar (units/06-menubar.md)
 - [x] 2.2 Combo box (units/07-combobox.md)
-- [ ] 2.3 Scroll area (units/08-scroll-area.md)
+- [x] 2.3 Scroll area (units/08-scroll-area.md)
 - [ ] 2.4 Table (units/09-table.md)
 - [ ] 2.5 Text area (units/10-text-area.md)
 - [x] 2.6 Pill input uses the text editing (units/11-pill-input.md)
