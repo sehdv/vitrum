@@ -189,19 +189,19 @@ fn no_paint_is_lost(
             && let Some(frame) = take()
         {
             see(&frame, &mut unseen);
-            held = Some(frame).filter(|_| holds);
+            held = holds.then_some(frame);
         }
     }
     if first {
         let frame = capture.next_frame(Duration::from_secs(2)).expect(&case);
         see(&frame, &mut unseen);
-        held = Some(frame).filter(|_| holds);
+        held = holds.then_some(frame);
     }
     let deadline = Instant::now() + Duration::from_secs(2);
     while !unseen.is_empty() && Instant::now() < deadline {
         if let Some(frame) = take() {
             see(&frame, &mut unseen);
-            held = Some(frame).filter(|_| holds);
+            held = holds.then_some(frame);
         }
         sleep(Duration::from_millis(2));
     }
