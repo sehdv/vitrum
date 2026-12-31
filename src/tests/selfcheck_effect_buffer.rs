@@ -149,6 +149,7 @@ fn new_pipeline_binds_the_default() {
 }
 
 #[test]
+#[allow(clippy::approx_constant)] // 6.28 is a plain value here.
 fn draw_binds_the_values_last_set() {
     let ctx = D3dContext::new().expect("D3D11 device");
     let pipeline = GlassPipeline::new(&ctx.device).expect("pipeline");

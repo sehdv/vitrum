@@ -271,6 +271,10 @@ mod selfcheck_effect_buffer;
 mod selfcheck_effect_film;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_effect_film_light.rs"]
+mod selfcheck_effect_film_light;
+
+#[cfg(test)]
 #[path = "tests/selfcheck_effect_caustics.rs"]
 mod selfcheck_effect_caustics;
 
@@ -289,6 +293,14 @@ mod selfcheck_soft_folds;
 #[cfg(test)]
 #[path = "tests/selfcheck_fold_presence.rs"]
 mod selfcheck_fold_presence;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_compiled_widths.rs"]
+mod selfcheck_compiled_widths;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_soft_seams.rs"]
+mod selfcheck_soft_seams;
 
 #[cfg(test)]
 mod tests {
