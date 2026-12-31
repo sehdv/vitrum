@@ -98,6 +98,15 @@ impl LiquidState {
         moving
     }
 
+    /// Jumps presence to its target. Returns `true` if the shown value changed.
+    fn finish(&mut self) -> bool {
+        let target = self.presence.target;
+        // `gpu` shows an overshoot clamped.
+        let changed = self.presence.value.clamp(0.0, 1.0) != target;
+        self.presence.snap(target);
+        changed
+    }
+
     fn gpu(&self, lenses: &LensBank) -> GpuLiquid {
         // `to_gpu` clamps an overshooting presence.
         LiquidParams {
@@ -386,6 +395,12 @@ impl GlassRenderer {
         self.lenses.is_animating() || self.liquid.is_animating()
     }
 
+    /// Jumps the lens and presence movements to their end; the next frame shows it.
+    pub(crate) fn finish_motion(&mut self) {
+        // Both must run, so no `||`.
+        self.dirty |= self.lenses.finish() | self.liquid.finish();
+    }
+
     /// Returns `true` if the underlying WGC capture item was closed by a display power-off or sleep event.
     #[must_use]
     pub fn is_capture_closed(&self) -> bool {
@@ -632,6 +647,10 @@ mod selfcheck_solid_backdrop;
 #[cfg(test)]
 #[path = "tests/selfcheck_liquid_state.rs"]
 mod selfcheck_liquid_state;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_finish_motion.rs"]
+mod selfcheck_finish_motion;
 
 #[cfg(test)]
 mod tests {
