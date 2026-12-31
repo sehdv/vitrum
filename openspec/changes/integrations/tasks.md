@@ -6,4 +6,4 @@
 - [x] 2.3 Header and C# file, checked by a test (units/04-bindings.md)
 - [x] 2.4 C interface: liquid values and effects, after those branches are merged in
 - [ ] 3.1 C and C# examples, built and run in a real window
-- [ ] 3.2 README section
+- [x] 3.2 README section
