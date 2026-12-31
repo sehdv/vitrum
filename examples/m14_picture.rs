@@ -7,16 +7,17 @@
 use std::time::{Duration, Instant};
 
 use vitrum::{
-    BackdropArea, BackdropImage, GlassOptions, GlassRenderer, Hwnd, cover_rect,
-    query_window_monitor,
+    BackdropArea, BackdropImage, CaptureError, GlassOptions, GlassRenderer, GlassShape, Hwnd,
+    WindowCornerPref, cover_rect, query_window_monitor, set_window_corner_preference,
 };
-use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HMODULE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
     D3D11_TEXTURE2D_DESC, D3D11CreateDevice, ID3D11DeviceContext, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Gdi::{CreateSolidBrush, UpdateWindow};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
@@ -90,12 +91,19 @@ fn draw(context: &ID3D11DeviceContext, texture: &ID3D11Texture2D, shift: u32) {
     }
 }
 
-/// The wallpaper, placed over the window's monitor.
-fn wallpaper(
+/// What the scenes show, all made before the first one so that a change waits for nothing.
+struct Backdrops {
+    picture: BackdropImage,
+    wallpaper: Result<BackdropImage, CaptureError>,
+    context: ID3D11DeviceContext,
+    texture: ID3D11Texture2D,
+}
+
+/// Where the wallpaper lies: over the window's monitor.
+fn wallpaper_area(
     hwnd: Hwnd,
-    options: GlassOptions,
-) -> Result<GlassRenderer, Box<dyn std::error::Error>> {
-    let image = BackdropImage::desktop_wallpaper()?;
+    image: &BackdropImage,
+) -> Result<BackdropArea, Box<dyn std::error::Error>> {
     // Without a wallpaper the picture is the desktop colour, 1x1.
     if (image.width(), image.height()) == (1, 1) {
         println!("wallpaper: none is set, showing the desktop colour");
@@ -104,38 +112,52 @@ fn wallpaper(
     // "Fill" does; follow WM_MOVE and the wallpaper style in a real app.
     let monitor = query_window_monitor(hwnd).ok_or("no monitor")?.rect;
     let area = cover_rect(monitor, image.width(), image.height()).ok_or("empty monitor")?;
-    Ok(GlassRenderer::attach_image(
-        hwnd,
-        &image,
-        BackdropArea::Screen(area),
-        options,
-    )?)
+    Ok(BackdropArea::Screen(area))
 }
 
 /// Shows one scene for `hold`. Returns `false` when the window was closed.
-fn show(window: HWND, scene: &str, hold: Duration) -> Result<bool, Box<dyn std::error::Error>> {
+fn show(
+    window: HWND,
+    scene: &str,
+    hold: Duration,
+    backdrops: &Backdrops,
+    current: &mut Option<GlassRenderer>,
+) -> Result<bool, Box<dyn std::error::Error>> {
     let hwnd = Hwnd(window.0 as isize);
-    let options = GlassOptions::default();
-    let mut app = None;
-    let mut renderer = match scene {
-        "picture" => {
-            let image = BackdropImage::from_bgra(WIDTH, HEIGHT, &pattern(0)).ok_or("picture")?;
-            GlassRenderer::attach_image(hwnd, &image, BackdropArea::Window, options)?
-        }
-        "wallpaper" => match wallpaper(hwnd, options) {
-            Ok(renderer) => renderer,
-            Err(err) => {
-                println!("wallpaper: cannot be shown, {err}");
-                return Ok(true);
-            }
+    // A square pane fills the window, whose corners Windows rounds: no notches.
+    let options = GlassOptions {
+        shape: GlassShape::FullWindow {
+            corner_radius_px: 0.0,
+            corner_style: Default::default(),
         },
-        _ => {
-            let (context, texture) = app_texture()?;
-            draw(&context, &texture, 0);
-            let renderer =
-                GlassRenderer::attach_texture(hwnd, &texture, BackdropArea::Window, options)?;
-            app = Some((context, texture));
-            renderer
+        ..Default::default()
+    };
+    let image = match scene {
+        "picture" => Some((&backdrops.picture, BackdropArea::Window)),
+        "wallpaper" => {
+            let image = backdrops.wallpaper.as_ref().map_err(ToString::to_string)?;
+            Some((image, wallpaper_area(hwnd, image)?))
+        }
+        _ => None,
+    };
+    let renderer = match image {
+        // A renderer that is there shows a picture too: it takes the next one, with no gap.
+        Some((image, area)) => match current {
+            Some(renderer) => {
+                renderer.set_backdrop_image(image, area)?;
+                renderer
+            }
+            None => current.insert(GlassRenderer::attach_image(hwnd, image, area, options)?),
+        },
+        None => {
+            // A window holds one composition target, so the old renderer goes first.
+            drop(current.take());
+            current.insert(GlassRenderer::attach_texture(
+                hwnd,
+                &backdrops.texture,
+                BackdropArea::Window,
+                options,
+            )?)
         }
     };
 
@@ -153,9 +175,9 @@ fn show(window: HWND, scene: &str, hold: Duration) -> Result<bool, Box<dyn std::
         }
         // SAFETY: a plain query; the handle may be gone, which reads as not minimised.
         if !unsafe { IsIconic(window) }.as_bool() && unsafe { IsWindow(Some(window)) }.as_bool() {
-            if let Some((context, texture)) = &app {
+            if scene == "texture" {
                 shift += 4;
-                draw(context, texture, shift);
+                draw(&backdrops.context, &backdrops.texture, shift);
                 renderer.backdrop_changed();
             }
             frames += u32::from(renderer.render_frame(None)?);
@@ -192,6 +214,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    let (context, texture) = app_texture()?;
+    draw(&context, &texture, 0);
+    let backdrops = Backdrops {
+        picture: BackdropImage::from_bgra(WIDTH, HEIGHT, &pattern(0)).ok_or("picture")?,
+        wallpaper: BackdropImage::desktop_wallpaper(),
+        context,
+        texture,
+    };
+
     // SAFETY: the class name and procedure live as long as the program.
     let window = unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -199,38 +230,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             lpfnWndProc: Some(procedure),
             lpszClassName: w!("VitrumM14Picture"),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            // Dark, to suit the glass where no frame covers it yet.
+            hbrBackground: CreateSolidBrush(COLORREF(0x002C_2220)),
             ..Default::default()
         };
         RegisterClassW(&class);
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
-        let mut outer = RECT {
-            right: WIDTH as i32,
-            bottom: HEIGHT as i32,
-            ..Default::default()
-        };
-        AdjustWindowRectEx(&mut outer, style, false, Default::default())?;
+        // No title bar; no WS_EX_NOREDIRECTIONBITMAP, which would leave no background.
         CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP,
+            Default::default(),
             class.lpszClassName,
             w!("Vitrum backdrops"),
-            style,
+            WS_POPUP,
             200,
             150,
-            outer.right - outer.left,
-            outer.bottom - outer.top,
+            WIDTH as i32,
+            HEIGHT as i32,
             None,
             None,
             None,
             None,
         )?
     };
-    // SAFETY: a window of this thread.
-    let _ = unsafe { ShowWindow(window, SW_SHOW) };
+    // Windows before 11 has no rounded corners to ask for; square ones are fine there.
+    let _ = set_window_corner_preference(Hwnd(window.0 as isize), WindowCornerPref::Round);
+    // SAFETY: a window of this thread; paints the background before the first scene.
+    unsafe {
+        let _ = ShowWindow(window, SW_SHOW);
+        let _ = UpdateWindow(window);
+    }
 
-    // Each scene's renderer is dropped before the next one takes the window.
+    let mut renderer = None;
     for scene in scenes {
-        if !show(window, scene, hold)? {
-            break;
+        match show(window, scene, hold, &backdrops, &mut renderer) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(err) if *scene == "wallpaper" => println!("wallpaper: cannot be shown, {err}"),
+            Err(err) => return Err(err),
         }
     }
     Ok(())
