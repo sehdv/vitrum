@@ -106,6 +106,18 @@ impl GlassRadialMenu {
         self.open_spring.step(dt_secs)
     }
 
+    /// Returns `true` while the menu is open and takes input.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Returns the number of sectors.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.sectors
+    }
+
     /// Returns the currently hovered sector index, if any.
     #[must_use]
     pub fn hovered_sector(&self) -> Option<usize> {
