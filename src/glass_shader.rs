@@ -270,6 +270,9 @@ mod selfcheck_effect_buffer;
 #[path = "tests/selfcheck_effect_film.rs"]
 mod selfcheck_effect_film;
 
+#[path = "tests/selfcheck_presence.rs"]
+mod selfcheck_presence;
+
 #[cfg(test)]
 mod tests {
     use super::*;
