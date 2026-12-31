@@ -7,6 +7,9 @@ use vitrum::components::{GlassStatusBar, PointerEvent, StatusSlot, UiRect};
 
 use StatusSlot::{Center, Left, Right};
 
+/// A name, the bounds, and the slot and width of every pill.
+type Case<'a> = (&'a str, UiRect, &'a [(StatusSlot, f32)]);
+
 /// Keys walk every pill the control has: the set reached is exactly `0..count`.
 fn reachable(bar: &GlassStatusBar) -> BTreeSet<usize> {
     let mut bar = bar.clone();
@@ -25,7 +28,7 @@ fn count_is_the_number_of_pills_under_every_method() {
     let zero = UiRect::new(0.0, 0.0, 0.0, 0.0);
     let nan = UiRect::new(f32::NAN, f32::NAN, f32::NAN, f32::NAN);
     let huge = UiRect::new(f32::MAX, f32::MAX, f32::INFINITY, f32::INFINITY);
-    let cases: [(&str, UiRect, &[(StatusSlot, f32)]); 7] = [
+    let cases: [Case; 7] = [
         ("empty", wide, &[]),
         ("empty, nan bounds", nan, &[]),
         ("one", wide, &[(Center, 80.0)]),

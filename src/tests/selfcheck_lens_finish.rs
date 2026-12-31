@@ -5,6 +5,10 @@ use crate::spring::Spring1D;
 
 type Bank = LensBank;
 type State = (&'static str, fn(&mut Bank));
+/// Count, geometry and parameters, and the slots, of a frame.
+type Shown = (u32, Vec<([f32; 4], [f32; 4])>, Vec<usize>);
+/// What is done, and whether finishing it changes the picture.
+type Case = (&'static str, bool, fn(&mut Bank));
 
 fn spec(x: f32, y: f32, w: f32, h: f32) -> LensSpec {
     LensSpec::capsule(x, y, w, h)
@@ -50,7 +54,7 @@ fn bits(bank: &Bank) -> Vec<(usize, [[u32; 3]; 6])> {
 }
 
 /// What a frame shows: count, geometry, parameters, and which slots are in it.
-fn shown(bank: &Bank) -> (u32, Vec<([f32; 4], [f32; 4])>, Vec<usize>) {
+fn shown(bank: &Bank) -> Shown {
     let (gpu, n) = bank.pack_gpu();
     (
         n,
@@ -228,7 +232,7 @@ fn finish_shows_what_stepping_ends_at() {
 
 #[test]
 fn finish_reports_only_visible_changes() {
-    let cases: &[(&str, bool, fn(&mut Bank))] = &[
+    let cases: &[Case] = &[
         ("visible fade-out", true, |b| {
             b.set_snapped(0, Some(a()));
             b.set(0, None);
