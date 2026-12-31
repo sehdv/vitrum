@@ -90,6 +90,12 @@ impl GlassSheetTabs {
         self.active
     }
 
+    /// Returns the number of rows, at least 1.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
     /// Emits the GPU [`LensSpec`] for the sliding active row capsule.
     #[must_use]
     pub fn active_lens(&self) -> LensSpec {

@@ -127,6 +127,15 @@ impl Momentum {
         self.position_at(self.stop)
     }
 
+    /// Seconds from now until `position` is reached; `None` when it never is.
+    pub(crate) fn time_to(&self, position: f32) -> Option<f32> {
+        let distance = f64::from(position) - f64::from(self.start);
+        let secs = (distance * self.decay / f64::from(self.launch)).ln_1p() / self.decay;
+        (self.elapsed..=self.stop)
+            .contains(&secs)
+            .then_some((secs - self.elapsed) as f32)
+    }
+
     fn is_moving(&self) -> bool {
         self.elapsed < self.stop
     }
@@ -299,6 +308,45 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn time_to_counts_from_now_and_only_reaches_what_lies_ahead() {
+        for (start, v0, rate) in [
+            (0.0, 1200.0, Normal),
+            (40.0, -300.0, Normal),
+            (-250.0, 20_000.0, Fast),
+            (7.0, -90.0, Fast),
+        ] {
+            let mut m = Momentum::new(start, v0, rate);
+            let ahead = f32::copysign(1.0, v0);
+            assert_eq!(m.time_to(start), Some(0.0), "{v0}");
+            for never in [
+                start - ahead,
+                m.rest_position() + ahead,
+                m.rest_position() + ahead * 1e7,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ] {
+                assert_eq!(m.time_to(never), None, "{v0} {never}");
+            }
+            for elapsed in [0.0, 0.25, 0.5] {
+                let now = f64::from(elapsed) * m.stop;
+                m.step((now - m.elapsed) as f32);
+                for part in [0.6, 0.75, 0.95] {
+                    let at = part * m.stop;
+                    let secs = m.time_to(m.position_at(at));
+                    let wanted = (at - m.elapsed) as f32;
+                    assert!(
+                        secs.is_some_and(|s| (s - wanted).abs() <= 1e-3),
+                        "{v0} {elapsed} {part}: {secs:?} != {wanted}"
+                    );
+                }
+            }
+            // Passed already.
+            assert_eq!(m.time_to(start), None, "{v0}");
         }
     }
 

@@ -1,7 +1,9 @@
 //! Liquid glass interactive button with spring hover lift, press compression, and rim boost.
 
 use crate::components::{InteractionState, PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
+use crate::press::PressDeform;
 use crate::spring::Spring1D;
 
 /// Interactive liquid-glass button emitting a dynamic refractive [`LensSpec`].
@@ -12,6 +14,9 @@ pub struct GlassButton {
     state: InteractionState,
     scale: Spring1D,
     rim_boost: Spring1D,
+    press: PressDeform,
+    /// Seconds left of the press pulse from a key click.
+    key_hold: f32,
 }
 
 impl GlassButton {
@@ -24,6 +29,8 @@ impl GlassButton {
             state: InteractionState::Idle,
             scale: Spring1D::new(1.0, 28.0),
             rim_boost: Spring1D::new(1.0, 24.0),
+            press: PressDeform::new(),
+            key_hold: 0.0,
         }
     }
 
@@ -44,10 +51,14 @@ impl GlassButton {
                     (_, true) => InteractionState::Hovered,
                     (_, false) => InteractionState::Idle,
                 };
+                if self.state == InteractionState::Pressed {
+                    self.press_at(x, y);
+                }
             }
             PointerEvent::Down { x, y } => {
                 if self.bounds.hit_test(x, y, self.corner_radius) {
                     self.state = InteractionState::Pressed;
+                    self.press_at(x, y);
                 }
             }
             PointerEvent::Up { x, y } => {
@@ -60,51 +71,85 @@ impl GlassButton {
                 } else {
                     InteractionState::Idle
                 };
+                self.press.release();
             }
             PointerEvent::Leave => {
                 self.state = InteractionState::Idle;
+                self.press.release();
             }
         }
         self.sync_targets();
         clicked
     }
 
-    /// Advances spring animations by `dt_secs`. Returns `true` while still animating.
-    pub fn step(&mut self, dt_secs: f32) -> bool {
-        let a = self.scale.step(dt_secs);
-        let b = self.rim_boost.step(dt_secs);
-        a || b
+    /// `Enter` and `Space` click, with a short press pulse. Returns `true` when clicked.
+    pub fn on_key(&mut self, key: KeyCode) -> bool {
+        let clicked = matches!(key, KeyCode::Enter | KeyCode::Space);
+        if clicked {
+            // Kept apart from `state`, so a later pointer `Up` cannot click.
+            self.key_hold = 0.12;
+            self.sync_targets();
+        }
+        clicked
     }
 
-    /// Returns the current [`InteractionState`].
+    /// Advances spring animations by `dt_secs`. Returns `true` while still animating.
+    pub fn step(&mut self, dt_secs: f32) -> bool {
+        let held = self.key_hold > 0.0;
+        if held && dt_secs.is_finite() && dt_secs > 0.0 {
+            self.key_hold -= dt_secs;
+            self.sync_targets();
+        }
+        let a = self.scale.step(dt_secs);
+        let b = self.rim_boost.step(dt_secs);
+        let c = self.press.step(dt_secs);
+        // The step that ends the pulse reports too: it changes the lens.
+        a || b || c || held
+    }
+
+    /// Returns the [`InteractionState`] as drawn: `Pressed` while a key pulse lasts.
     #[must_use]
     pub fn state(&self) -> InteractionState {
-        self.state
+        if self.key_hold > 0.0 {
+            InteractionState::Pressed
+        } else {
+            self.state
+        }
     }
 
     /// Produces a GPU-ready [`LensSpec`] reflecting the current hover/press spring state.
     #[must_use]
     pub fn lens_spec(&self) -> LensSpec {
         let r = self.bounds.scaled_centered(self.scale.value);
-        LensSpec {
+        self.press.apply(LensSpec {
             x: r.x,
             y: r.y,
             width: r.width,
             height: r.height,
             corner_radius: (self.corner_radius * self.scale.value).min(0.5 * r.width.min(r.height)),
             opacity: 1.0,
-            refraction_boost: match self.state {
+            refraction_boost: match self.state() {
                 InteractionState::Idle => 1.15,
                 InteractionState::Hovered => 1.35,
                 InteractionState::Pressed => 1.50,
             },
             rim_boost: self.rim_boost.value,
             tint_rgba: [0.0, 0.0, 0.0, 0.0],
-        }
+        })
+    }
+
+    /// Leans towards `(x, y)`, taken relative to the unscaled bounds.
+    fn press_at(&mut self, x: f32, y: f32) {
+        let [cx, cy] = self.bounds.center();
+        // Only reached after a hit inside, so the bounds are not empty.
+        self.press.press([
+            (x - cx) / (0.5 * self.bounds.width),
+            (y - cy) / (0.5 * self.bounds.height),
+        ]);
     }
 
     fn sync_targets(&mut self) {
-        match self.state {
+        match self.state() {
             InteractionState::Idle => {
                 self.scale.set_target(1.0);
                 self.rim_boost.set_target(1.0);

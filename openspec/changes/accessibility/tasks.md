@@ -1,16 +1,17 @@
 # Tasks
 
 ## 1. Settings
-- [ ] 1.1 Solid panes and system colour (units/01-solid.md)
+- [x] 1.1 When a pane is solid, and its colour (units/01-solid.md)
+- [x] 1.1b A flat colour instead of the screen in the renderer (units/01b-solid-backdrop.md)
 - [ ] 1.2 The engine follows the settings (units/02-follow.md)
 - [ ] 1.3 No animations when switched off (units/03-still.md)
 
 ## 2. Screen readers
-- [ ] 2.1 Tree type (units/04-tree.md)
-- [ ] 2.2 Window adapter (units/05-adapter.md)
-- [ ] 2.3 Values: slider, range slider, dial, stepper, rating, volume and similar (units/06-values.md)
-- [ ] 2.4 Choices: checkbox, switch, radio, select, tabs and similar (units/07-choices.md)
-- [ ] 2.5 Actions and containers: button, chip, navigation, modal and similar (units/08-containers.md)
+- [x] 2.1 Tree type (units/04-tree.md)
+- [x] 2.2 Window adapter (units/05-adapter.md)
+- [x] 2.3 Values: slider, range slider, dial, stepper, rating, volume and similar (units/06-values.md)
+- [x] 2.4 Choices: checkbox, switch, radio, select, tabs and similar (units/07-choices.md)
+- [x] 2.5 Actions and containers: button, chip, navigation, modal and similar (units/08-containers.md)
 
 ## 3. Finish
 - [ ] 3.1 High-contrast outline (after the shader work is merged in)

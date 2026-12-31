@@ -6,7 +6,7 @@ The worker wakes at least every 33 ms, so it reads the settings itself when a se
 The engine keeps the look the app asked for. The adapted look is made at the point where a look goes to a renderer, so switching a setting back restores the glass exactly.
 
 ## Solid panes
-effective_look_for_prefs returns tint 1.0. Frost and refraction stay 0 as today; behind a full tint they do not show.
+A full tint still lets 32 to 52 % of the backdrop through (src/look.rs:455), and lenses sample the backdrop again on top. So a solid pane reads a 1x1 texture of the solid colour instead of the screen picture. Tint, edges and lenses work as before, the shader does not change, and nothing of the screen can show. effective_look_for_prefs keeps its results.
 
 ## Accessibility tree
 AccessKit's own Node and Role are used and re-exported. A type of our own would only repeat them.

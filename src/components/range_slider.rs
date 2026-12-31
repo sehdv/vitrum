@@ -36,7 +36,8 @@ impl GlassRangeSlider {
         let lo = raw_lo.min(1.0 - min_gap);
         let hi = hi.max(lo + min_gap).min(1.0);
         Self {
-            track,
+            // Hit test, drag and lenses all read this one cleaned rectangle.
+            track: UiRect::new(track.x, track.y, track.width, track.height),
             low: lo,
             high: hi,
             min_gap,
@@ -129,6 +130,12 @@ impl GlassRangeSlider {
         let a = self.low_spring.step(dt_secs);
         let b = self.high_spring.step(dt_secs);
         a || b
+    }
+
+    /// Returns the smallest distance between the handles, on the `[0, 1]` track.
+    #[must_use]
+    pub fn min_gap(&self) -> f32 {
+        self.min_gap
     }
 
     /// Returns the current normalized `(low, high)` range.

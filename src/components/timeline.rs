@@ -1,5 +1,6 @@
 //! Interactive horizontal liquid-glass scrubber timeline with snap markers.
 
+use crate::KeyCode;
 use crate::components::{PointerEvent, UiRect, finite_or};
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
@@ -80,6 +81,34 @@ impl GlassTimeline {
         }
     }
 
+    /// Processes a key: arrows seek by 0.01, page keys by 0.1, `Home` and `End` jump to
+    /// the ends. Keys do not snap to markers. Returns `Scrubbed` when the progress changed.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<TimelineEvent> {
+        let next = match key {
+            KeyCode::Right | KeyCode::Up => self.progress + 0.01,
+            KeyCode::Left | KeyCode::Down => self.progress - 0.01,
+            KeyCode::PageUp => self.progress + 0.1,
+            KeyCode::PageDown => self.progress - 0.1,
+            KeyCode::Home => 0.0,
+            KeyCode::End => 1.0,
+            _ => return None,
+        };
+        // Summed steps miss the ends by rounding; snap within 1e-4, as the sliders do.
+        let next = if next < 1e-4 {
+            0.0
+        } else if next > 1.0 - 1e-4 {
+            1.0
+        } else {
+            next
+        };
+        if next == self.progress {
+            return None;
+        }
+        self.progress = next;
+        self.playhead.set_target(next);
+        Some(TimelineEvent::Scrubbed(next))
+    }
+
     /// Advances the playhead spring by `dt_secs`. Returns `true` while sliding.
     pub fn step(&mut self, dt_secs: f32) -> bool {
         self.playhead.step(dt_secs)
@@ -121,10 +150,15 @@ impl GlassTimeline {
     }
 
     fn x_to_t(&self, x: f32) -> Option<f32> {
-        if !x.is_finite() || self.bounds.width <= 0.0 {
+        let b = self.bounds;
+        // The fields are public, and the press hit rectangle sanitizes them away.
+        let finite = [x, b.x, b.y, b.width, b.height]
+            .iter()
+            .all(|v| v.is_finite());
+        if !finite || b.width <= 0.0 {
             return None;
         }
-        Some(((x - self.bounds.x) / self.bounds.width).clamp(0.0, 1.0))
+        Some(((x - b.x) / b.width).clamp(0.0, 1.0))
     }
 }
 

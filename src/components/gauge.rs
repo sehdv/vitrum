@@ -13,6 +13,7 @@ pub struct GlassGauge {
     radius: f32,
     min: f32,
     max: f32,
+    value: f32,
     smoothed: Spring1D,
 }
 
@@ -27,12 +28,14 @@ impl GlassGauge {
         } else {
             (min_v, min_v + 1.0)
         };
-        let norm = normalize(finite_or(initial, lo), lo, hi);
+        let value = finite_or(initial, lo).clamp(lo, hi);
+        let norm = normalize(value, lo, hi);
         Self {
             center: [finite_or(cx, 0.0), finite_or(cy, 0.0)],
             radius: finite_or(radius, 42.0).clamp(16.0, 240.0),
             min: lo,
             max: hi,
+            value,
             smoothed: Spring1D::new(norm, 18.0),
         }
     }
@@ -40,9 +43,28 @@ impl GlassGauge {
     /// Sets the target telemetry value (clamped to `[min, max]`, non-finite ignored).
     pub fn set_value(&mut self, value: f32) {
         if value.is_finite() {
+            self.value = value.clamp(self.min, self.max);
             self.smoothed
                 .set_target(normalize(value, self.min, self.max));
         }
+    }
+
+    /// Returns the value last set, clamped to the range, not where the needle is now.
+    #[must_use]
+    pub fn value(&self) -> f32 {
+        self.value
+    }
+
+    /// Returns the lower limit of the range.
+    #[must_use]
+    pub fn min(&self) -> f32 {
+        self.min
+    }
+
+    /// Returns the upper limit of the range.
+    #[must_use]
+    pub fn max(&self) -> f32 {
+        self.max
     }
 
     /// Advances the needle/arc spring by `dt_secs`. Returns `true` while moving.

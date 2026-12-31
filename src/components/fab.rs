@@ -1,6 +1,7 @@
 //! Floating Action Button (FAB) that expands into a vertical liquid-glass speed-dial pill.
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -12,6 +13,7 @@ pub struct GlassFab {
     size: f32,
     action_count: usize,
     expanded: bool,
+    highlight: usize,
     open: Spring1D,
 }
 
@@ -25,6 +27,7 @@ impl GlassFab {
             size: finite_or(size, 52.0).clamp(28.0, 96.0),
             action_count: action_count.clamp(1, 6),
             expanded: false,
+            highlight: 0,
             open: Spring1D::new(0.0, 24.0),
         }
     }
@@ -32,6 +35,7 @@ impl GlassFab {
     /// Toggles the speed-dial expansion.
     pub fn toggle(&mut self) {
         self.expanded = !self.expanded;
+        self.highlight = 0;
         self.open.set_target(if self.expanded { 1.0 } else { 0.0 });
     }
 
@@ -62,6 +66,41 @@ impl GlassFab {
             self.toggle();
         }
         None
+    }
+
+    /// Operates the FAB by keyboard. Enter or Space expands it, or fires the highlighted action;
+    /// Up and Down move the highlight with wrapping, Home and End jump to its ends, and Escape
+    /// collapses. Returns what the matching click would.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<usize> {
+        let count = self.action_count;
+        match key {
+            KeyCode::Enter | KeyCode::Space => {
+                let action = self.highlighted();
+                self.toggle();
+                return action;
+            }
+            KeyCode::Escape if self.expanded => self.toggle(),
+            KeyCode::Up if self.expanded => self.highlight = (self.highlight + 1) % count,
+            KeyCode::Down if self.expanded => {
+                self.highlight = (self.highlight + count - 1) % count;
+            }
+            KeyCode::Home if self.expanded => self.highlight = 0,
+            KeyCode::End if self.expanded => self.highlight = count - 1,
+            _ => {}
+        }
+        None
+    }
+
+    /// Returns the highlighted action, or `None` while collapsed.
+    #[must_use]
+    pub fn highlighted(&self) -> Option<usize> {
+        self.expanded.then_some(self.highlight)
+    }
+
+    /// Returns the number of speed-dial actions, between 1 and 6.
+    #[must_use]
+    pub fn action_count(&self) -> usize {
+        self.action_count
     }
 
     /// Advances the expansion spring by `dt_secs`. Returns `true` while animating.

@@ -107,7 +107,7 @@ pub struct LookParams {
     pub tint: f32,
     /// Rim refraction intensity (`0.0` = flat, `1.0` = strong Snell bending).
     pub refraction: f32,
-    /// RGB chromatic dispersion along the refracted bevel (`0.0..=1.0`).
+    /// RGB chromatic dispersion along the refracted bevel and the surface pattern (`0.0..=1.0`).
     pub dispersion: f32,
     /// Color saturation multiplier (`0.0` = grayscale, `1.0` = neutral, `2.0` = vivid).
     pub saturation: f32,
@@ -522,6 +522,18 @@ mod tests {
             assert!((0.0..=2.0).contains(&r.saturation));
             assert!(r.blur_passes <= crate::blur::MAX_BLUR_LEVELS);
             assert!(r.blur_offset.is_finite());
+        }
+    }
+
+    #[test]
+    fn every_preset_dispersion_is_in_the_documented_range() {
+        for preset in GlassPreset::ALL {
+            // Unresolved on purpose: `resolve` clamps and would hide a bad value.
+            let dispersion = LookParams::from_preset(preset).dispersion;
+            assert!(
+                (0.0..=1.0).contains(&dispersion),
+                "{preset:?} dispersion {dispersion}"
+            );
         }
     }
 

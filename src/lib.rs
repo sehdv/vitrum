@@ -37,6 +37,13 @@
 //! assert!(pool.register_window(1, hwnd));
 //! ```
 
+mod access;
+mod access_actions;
+mod access_choices;
+mod access_containers;
+mod access_navigation;
+mod access_values;
+mod access_window;
 mod backdrop;
 mod blur;
 mod capture_pool;
@@ -76,6 +83,7 @@ mod press;
 mod quality;
 mod recovery;
 mod renderer;
+mod scroll;
 mod shader;
 mod shape;
 mod snapshot;
@@ -91,6 +99,9 @@ mod wallpaper;
 mod wgc;
 mod win_chrome;
 
+pub use access::{AccessTree, Accessible};
+pub use access_window::{AccessAction, AccessError, AccessWindow};
+pub use accesskit;
 pub use backdrop::{BackdropArea, BackdropImage, cover_rect};
 pub use blur::{MAX_BLUR_LEVELS, compute_mip_dimensions};
 pub use capture_pool::{CapturePoolRegistry, SharedCaptureKey};
@@ -133,12 +144,14 @@ pub use recovery::{
     RecoveryBackoff, SLEEP_RESUME_GAP, detect_sleep_resume, is_device_lost, is_recoverable_error,
 };
 pub use renderer::{GlassOptions, GlassRenderer};
+pub use scroll::Scroller;
 pub use shape::{CornerStyle, DropShadow, GlassShape, ResolvedShape, sdf_rounded_box};
 pub use snapshot::{encode_bgra_as_bmp, save_bgra_as_bmp};
 pub use spring::{Spring1D, SpringRect};
 pub use surface::{GlassPattern, SurfaceRelief};
 pub use system_prefs::{
     SystemGlassPrefs, decode_argb_colorization, effective_look_for_prefs, query_system_glass_prefs,
+    query_window_rgb, solid_backdrop_for_prefs,
 };
 pub use theme::GlassTheme;
 pub use transition::LookTransition;

@@ -139,6 +139,12 @@ impl GlassCommandBar {
         self.selected
     }
 
+    /// Returns the number of command rows.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.item_count
+    }
+
     /// Returns `Some(LensSpec)` for the sliding active command row while open.
     #[must_use]
     pub fn selection_lens(&self) -> Option<LensSpec> {

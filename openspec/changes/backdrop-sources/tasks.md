@@ -7,7 +7,8 @@
 - [x] 1.4 Wallpaper and picture files (units/04-wallpaper.md)
 
 ## 2. Use
-- [ ] 2.1 Renderer over a picture or texture (units/05-renderer.md)
+- [ ] 2.1a Still source (units/05-still-source.md)
+- [ ] 2.1b Renderer over a still source (units/05b-renderer.md)
 - [ ] 2.2 Engine fallback picture (units/06-engine.md)
 - [ ] 2.3 README section and a showcase switch
 

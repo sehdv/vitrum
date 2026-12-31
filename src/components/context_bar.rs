@@ -1,6 +1,7 @@
 //! Floating selection context action toolbar (like iOS/macOS floating glass selection bar).
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::{Spring1D, SpringRect};
 
@@ -29,8 +30,23 @@ impl GlassContextBar {
         }
     }
 
+    /// Whether the bar is shown and takes input; false while it fades out.
+    #[must_use]
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    /// Number of action slots.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.action_count
+    }
+
     /// Shows the context bar centered above `selection` and clamped inside `viewport`.
     pub fn show_above(&mut self, selection: UiRect, bar_w: f32, bar_h: f32, viewport: UiRect) {
+        // The fields are public: a NaN viewport would panic in `clamp`.
+        let [selection, viewport] =
+            [selection, viewport].map(|r| UiRect::new(r.x, r.y, r.width, r.height));
         let w = finite_or(bar_w, 200.0).max(48.0);
         let h = finite_or(bar_h, 36.0).max(24.0);
         let max_x = (viewport.x + viewport.width - w).max(viewport.x);
@@ -86,6 +102,37 @@ impl GlassContextBar {
             }
             PointerEvent::Up { .. } => None,
         }
+    }
+
+    /// Processes a key, returning `Some(action_index)` on Enter or Space over a hovered action.
+    ///
+    /// Arrows (wrapping), Home and End move the hover as the pointer would; Escape hides the bar.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<usize> {
+        if !self.visible {
+            return None;
+        }
+        let last = self.action_count - 1;
+        let index = match key {
+            KeyCode::Right => self.hovered.map_or(0, |i| (i + 1) % self.action_count),
+            KeyCode::Left => self.hovered.and_then(|i| i.checked_sub(1)).unwrap_or(last),
+            KeyCode::Home => 0,
+            KeyCode::End => last,
+            KeyCode::Enter | KeyCode::Space => {
+                let clicked = self.hovered?;
+                self.hide();
+                return Some(clicked);
+            }
+            KeyCode::Escape => {
+                self.hide();
+                return None;
+            }
+            _ => return None,
+        };
+        // The middle of the slot as `hit_action` divides the bar: `action_rect` is at least
+        // 1 px wide, so its centre can fall in another slot when there are many actions.
+        let x = self.bounds.x + self.bounds.width * (index as f32 + 0.5) / self.action_count as f32;
+        let [_, y] = self.bounds.center();
+        self.on_pointer(PointerEvent::Move { x, y })
     }
 
     /// Advances springs by `dt_secs`. Returns `true` while animating.
