@@ -9,6 +9,8 @@ use std::ptr;
 
 use vitrum::{GlassEngine, GlassOptions, GlassPreset, Hwnd, LookParams, WindowStatus};
 
+mod looks;
+pub use looks::*;
 
 /// The result of a call. Anything but `Ok` means the call did nothing.
 #[repr(i32)]
