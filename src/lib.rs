@@ -38,6 +38,7 @@
 //! ```
 
 mod access;
+mod access_actions;
 mod access_choices;
 mod access_containers;
 mod access_navigation;
