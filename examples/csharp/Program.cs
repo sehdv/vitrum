@@ -14,7 +14,8 @@ using static Vitrum.NativeMethods;
 
 internal static unsafe class Program
 {
-    const int StepTimer = 1, QuitTimer = 2;
+    // Not 1 or 2: other code may put a timer of its own on this window.
+    const int StepTimer = 0x5601, QuitTimer = 0x5602;
 
     static int Main(string[] args)
     {
@@ -126,9 +127,10 @@ internal static unsafe class Program
             switch (message.id)
             {
                 case 0x0100 when message.wParam == 0x1B: // Esc
-                case 0x0113 when message.wParam == (nint)QuitTimer:
+                // WM_TIMER: this loop also sees those of other windows of the thread.
+                case 0x0113 when message.window == window && message.wParam == (nint)QuitTimer:
                     return;
-                case 0x0113 when message.wParam == (nint)StepTimer:
+                case 0x0113 when message.window == window && message.wParam == (nint)StepTimer:
                     Step(engine, window, scale, step++);
                     break;
                 case 0x0200: // mouse move: x and y are the two halves of lParam
