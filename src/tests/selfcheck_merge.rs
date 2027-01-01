@@ -371,12 +371,29 @@ fn sdf(p: [f32; 2], lens: GpuLens) -> f32 {
     q[0].max(0.0).hypot(q[1].max(0.0)) + q[0].max(q[1]).min(0.0) - radius
 }
 
+/// The opacity a member grows towards: its own, up to that of a stronger one near it.
+fn near_top(own: GpuLens, k: f32, list: &[GpuLens]) -> f32 {
+    let radius = |l: GpuLens| l.params[0].min(l.rect[2].min(l.rect[3]));
+    list.iter().fold(own.params[1], |top, &other| {
+        let core = [0, 1].map(|i| {
+            let apart = (own.rect[i] - other.rect[i]).abs();
+            let own_core = own.rect[i + 2] - radius(own);
+            (apart - own_core - (other.rect[i + 2] - radius(other))).max(0.0)
+        });
+        let gap = core[0].hypot(core[1]) - radius(own) - radius(other);
+        let f = k.max(2.0);
+        let t = ((gap - f) / (-0.5 * f)).clamp(0.0, 1.0);
+        let near = t * t * (3.0 - 2.0 * t);
+        top.max(own.params[1] + (other.params[1] - own.params[1]) * near)
+    })
+}
+
 /// The group's alpha at `p`, folded as the design says.
 fn group_alpha(p: [f32; 2], k: f32, list: &[GpuLens]) -> f32 {
-    let top = list.iter().map(|l| l.params[1]).fold(0.0, f32::max);
     let (mut d, mut op, mut own) = (f32::MAX, 0.0, 0.0f32);
     for (i, &b) in list.iter().enumerate() {
         let ob = b.params[1];
+        let top = near_top(b, k, list);
         let db = sdf(p, b) + (top - ob) / top * (b.rect[2].min(b.rect[3]) + k + 2.0);
         own = own.max(coverage(db) * ob);
         let h = if i == 0 {
@@ -840,7 +857,6 @@ fn attack_the_image_follows_the_rule() {
             .collect();
         let k = pick(&mut seed, &[0.0005, 0.001, 0.3, 1.0, 8.0, 32.0, 64.0]);
         let image = rig.render(flat(), &list, merged(k, 0xFFFF));
-        let top = list.iter().map(|l| l.params[1]).fold(0.0, f32::max);
         for (x, y) in pixels() {
             if !(12..244).contains(&x) || !(12..244).contains(&y) {
                 continue;
@@ -856,6 +872,7 @@ fn attack_the_image_follows_the_rule() {
                 let mut shade = 0.0f32;
                 for (i, l) in list.iter().enumerate() {
                     let ob = l.params[1];
+                    let top = near_top(*l, k, &list);
                     let db = sdf(p, *l) + (top - ob) / top * (l.rect[2].min(l.rect[3]) + k + 2.0);
                     shade = shade.max(contact(db, ob));
                     let h = if i == 0 {

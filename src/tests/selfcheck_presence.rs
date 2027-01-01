@@ -329,6 +329,9 @@ fn relief_shift_is_scaled_once() {
         for m in [0.25, 0.5, 0.8] {
             let mut s = scene().pattern(id);
             s.look.rim_light = 0.0; // no relief light
+            if m < 0.55 {
+                s.look.frost = 0.0; // no blur, so no fold, which fades in a way of its own
+            }
             let mut by_hand = s.scaled(m);
             by_hand.surface[2] *= m;
             let worst = rig.render(s.at(m)).worst(&rig.render(by_hand));

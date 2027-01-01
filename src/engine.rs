@@ -387,6 +387,10 @@ fn sample_backdrop(win: &mut ManagedWindow, looks: &Looks) {
 /// settled when a sample changes nothing to speak of, or when there is none.
 fn ingest_sample(win: &mut ManagedWindow, looks: &Looks, sample: Option<&[u8]>) {
     let before = win.tracker.reading();
+    // The first frame's value is taken whole, not smoothed.
+    if sample.is_some() && win.frame_counter == 1 {
+        win.tracker = BackdropTracker::default();
+    }
     let reading = sample.map_or(before, |bgra| win.tracker.ingest_bgra(bgra));
     let close = |a: f32, b: f32| (a - b).abs() < 0.001;
     win.settled = close(before.luma, reading.luma)
@@ -725,9 +729,17 @@ fn run_worker(
                     win.frame_counter = win.frame_counter.saturating_add(1);
                     active_mode = win.renderer.as_ref().map(GlassRenderer::mode);
 
-                    // Sample backdrop luma on first frame and every 8th frame thereafter.
                     win.settled = false;
-                    if win.frame_counter == 1 || win.frame_counter.is_multiple_of(8) {
+                    // A solid pane has no blur to sample, so its next glass frame counts as the
+                    // first one again.
+                    let (_, solid) = looks.adapt(win.options.look, win.tracker.reading());
+                    if solid.is_some() {
+                        win.frame_counter = 0;
+                    }
+                    // Sample backdrop luma on first frame and every 8th frame thereafter.
+                    // shortcut: a readback that fails on a first frame after solid is retried on
+                    // the 8th and smoothed into the old value; retry sooner if that is ever seen.
+                    else if win.frame_counter == 1 || win.frame_counter.is_multiple_of(8) {
                         sample_backdrop(win, &looks);
                     }
                 }
@@ -1083,10 +1095,12 @@ fn compute_worker_sleep(
     if windows.is_empty() {
         return Duration::from_millis(50);
     }
+    // Springs move only when drawn, so a paused window's movement cannot end.
     let any_anim = transitioning
-        || windows
-            .values()
-            .any(|w| w.renderer.as_ref().is_some_and(GlassRenderer::is_animating));
+        || windows.values().any(|w| {
+            !matches!(w.status, WindowStatus::Paused(_))
+                && w.renderer.as_ref().is_some_and(GlassRenderer::is_animating)
+        });
     if any_anim {
         return Duration::from_millis(8);
     }
@@ -1156,3 +1170,11 @@ mod selfcheck_keep_lenses;
 #[cfg(test)]
 #[path = "tests/selfcheck_reading_settles.rs"]
 mod selfcheck_reading_settles;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_tone_after_solid.rs"]
+mod selfcheck_tone_after_solid;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_hidden_rest.rs"]
+mod selfcheck_hidden_rest;
