@@ -246,6 +246,10 @@ mod selfcheck_compiled_widths;
 mod selfcheck_soft_seams;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_merged_tint.rs"]
+mod selfcheck_merged_tint;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::blur::BlurPyramid;
