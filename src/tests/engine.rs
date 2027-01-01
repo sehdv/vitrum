@@ -50,8 +50,7 @@ pub(super) fn renderer_with(
     attach_renderer(
         hwnd,
         options,
-        LiquidParams::default(),
-        GlassEffects::default(),
+        (LiquidParams::default(), GlassEffects::default()),
         &settings(),
         &mut None,
         None,
@@ -804,8 +803,7 @@ fn attach_renderer_hands_liquid_to_the_new_renderer() {
         let Ok(mut renderer) = attach_renderer(
             win.hwnd(),
             GlassOptions::default(),
-            liquid,
-            GlassEffects::default(),
+            (liquid, GlassEffects::default()),
             &settings(),
             &mut None,
             None,

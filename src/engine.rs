@@ -644,8 +644,7 @@ fn run_worker(
                 match attach_renderer(
                     hwnd,
                     win.options,
-                    win.liquid,
-                    win.effects,
+                    (win.liquid, win.effects),
                     &looks,
                     &mut win.source,
                     fallback_image(&shared),
@@ -678,8 +677,7 @@ fn run_worker(
                 match attach_renderer(
                     hwnd,
                     win.options,
-                    win.liquid,
-                    win.effects,
+                    (win.liquid, win.effects),
                     &looks,
                     &mut win.source,
                     fallback_image(&shared),
@@ -859,8 +857,7 @@ fn attach_capture(hwnd: Hwnd, options: GlassOptions) -> Result<GlassRenderer, Ca
 fn attach_renderer(
     hwnd: Hwnd,
     options: GlassOptions,
-    liquid: LiquidParams,
-    effects: GlassEffects,
+    (liquid, effects): (LiquidParams, GlassEffects),
     looks: &Looks,
     source: &mut Option<Picture>,
     fallback: Option<BackdropImage>,
@@ -971,8 +968,7 @@ fn handle_cmd(
             match attach_renderer(
                 hwnd,
                 options,
-                liquid,
-                effects,
+                (liquid, effects),
                 looks,
                 &mut source,
                 fallback,
