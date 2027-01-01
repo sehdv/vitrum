@@ -47,7 +47,15 @@ pub(super) fn renderer_with(
     options: GlassOptions,
     lenses: &Lenses,
 ) -> Result<GlassRenderer, CaptureError> {
-    attach_renderer(hwnd, options, LiquidParams::default(), &settings(), lenses)
+    attach_renderer(
+        hwnd,
+        options,
+        LiquidParams::default(),
+        &settings(),
+        &mut None,
+        None,
+        lenses,
+    )
 }
 
 /// The window whose next drawn frame is probed, and the lenses it must hold.
@@ -802,6 +810,8 @@ fn attach_renderer_hands_liquid_to_the_new_renderer() {
             GlassOptions::default(),
             liquid,
             &settings(),
+            &mut None,
+            None,
             &[None; MAX_LENSES],
         ) else {
             eprintln!("SKIP presence={presence}: capture unavailable");

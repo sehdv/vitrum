@@ -7,6 +7,7 @@ use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::backdrop::{BackdropArea, BackdropImage};
 use crate::dpi::window_scale_factor;
 use crate::glass_shader::GlassOutline;
 use crate::lens::{LensSpec, MAX_LENSES};
@@ -27,6 +28,9 @@ use crate::types::{CaptureConfig, CaptureError, CaptureMode, Hwnd};
 use crate::vibrancy::apply_vibrancy;
 use crate::visibility::inspect_window_visibility;
 
+/// A picture and where it lies: what a window shows in place of the screen.
+type Picture = (BackdropImage, BackdropArea);
+
 /// How long a renderer may go without a captured frame before it is rebuilt.
 const FIRST_FRAME_LIMIT: Duration = Duration::from_secs(3);
 
@@ -40,6 +44,12 @@ enum EngineCmd {
         hwnd: Hwnd,
         options: GlassOptions,
     },
+    AttachImage {
+        hwnd: Hwnd,
+        picture: Picture,
+        options: GlassOptions,
+    },
+    SetFallbackImage(Option<BackdropImage>),
     Detach(Hwnd),
     SetGlobalLook(LookParams),
     TransitionGlobalLook(LookParams),
@@ -76,6 +86,8 @@ struct SharedSnapshot {
     statuses: HashMap<Hwnd, WindowStatus>,
     readings: HashMap<Hwnd, BackdropReading>,
     prefs: SystemGlassPrefs,
+    /// Shown on a window that cannot be captured. Set and read by the worker.
+    fallback: Option<BackdropImage>,
 }
 
 /// What turns a wished look into the look of a renderer.
@@ -181,6 +193,32 @@ impl GlassEngine {
     /// Attaches live liquid/frosted glass behind `hwnd`.
     pub fn attach(&self, hwnd: Hwnd, options: GlassOptions) {
         let _ = self.tx.send(EngineCmd::Attach { hwnd, options });
+    }
+
+    /// Attaches glass to `hwnd` over a picture instead of the screen; nothing is
+    /// captured. The window keeps the picture until it is attached again or
+    /// detached.
+    pub fn attach_image(
+        &self,
+        hwnd: Hwnd,
+        image: BackdropImage,
+        area: BackdropArea,
+        options: GlassOptions,
+    ) {
+        let _ = self.tx.send(EngineCmd::AttachImage {
+            hwnd,
+            picture: (image, area),
+            options,
+        });
+    }
+
+    /// Sets the picture shown, covering the window, when a window cannot be
+    /// captured for good; `None` removes it. A window already on a picture keeps
+    /// it. A window whose status is [`WindowStatus::Fallback`] gets a picture set
+    /// later only when attached again; one still being retried (hidden when
+    /// attached, or lost later) gets it at its next retry.
+    pub fn set_fallback_image(&self, image: Option<BackdropImage>) {
+        let _ = self.tx.send(EngineCmd::SetFallbackImage(image));
     }
 
     /// Detaches glass from `hwnd` and releases its DirectComposition lower target.
@@ -294,6 +332,8 @@ struct ManagedWindow {
     renderer: Option<GlassRenderer>,
     options: GlassOptions,
     liquid: LiquidParams,
+    /// The picture every renderer of this window is built over; `None`: the screen.
+    source: Option<Picture>,
     /// The wanted lens of every slot, kept for the renderers still to come.
     lenses: [Option<LensSpec>; MAX_LENSES],
     tracker: BackdropTracker,
@@ -305,11 +345,75 @@ struct ManagedWindow {
     status: WindowStatus,
     last_render: Instant,
     frame_counter: u64,
+    /// Clear from a drawn frame until the reading has arrived at what is behind.
+    settled: bool,
     last_pacing: Option<Duration>,
     was_rendered: bool,
     /// Every look handed on by `send_look`: the renderer has no getters.
     #[cfg(test)]
     sent: Vec<(LookParams, Option<[f32; 3]>)>,
+}
+
+/// How long a window over the screen draws nothing before it is sampled for that
+/// reason, so that a moving backdrop gets no samples beside those of its frames.
+const QUIET: Duration = Duration::from_millis(100);
+
+impl ManagedWindow {
+    /// Whether the worker still has to come back to this window for its reading.
+    fn awaits_sample(&self, looks: &Looks) -> bool {
+        !self.settled
+            && self.renderer.is_some()
+            && self.status == WindowStatus::Running
+            // A solid pane shows nothing of what is behind it.
+            && looks.adapt(self.options.look, self.tracker.reading()).1.is_none()
+    }
+
+    /// Whether to sample now, in a turn with nothing to draw.
+    fn idle_sample_due(&self, looks: &Looks) -> bool {
+        self.awaits_sample(looks) && (self.source.is_some() || self.last_render.elapsed() >= QUIET)
+    }
+}
+
+/// Samples what is behind the window.
+fn sample_backdrop(win: &mut ManagedWindow, looks: &Looks) {
+    let sample = win
+        .renderer
+        .as_ref()
+        .and_then(GlassRenderer::sample_tiny_backdrop_bgra);
+    ingest_sample(win, looks, sample.as_deref());
+}
+
+/// Takes a sample into the reading and hands on what changed. The reading has
+/// settled when a sample changes nothing to speak of, or when there is none.
+fn ingest_sample(win: &mut ManagedWindow, looks: &Looks, sample: Option<&[u8]>) {
+    let before = win.tracker.reading();
+    // The first frame's value is taken whole, not smoothed.
+    if sample.is_some() && win.frame_counter == 1 {
+        win.tracker = BackdropTracker::default();
+    }
+    let reading = sample.map_or(before, |bgra| win.tracker.ingest_bgra(bgra));
+    let close = |a: f32, b: f32| (a - b).abs() < 0.001;
+    win.settled = close(before.luma, reading.luma)
+        && (0..3).all(|i| close(before.dominant_rgb[i], reading.dominant_rgb[i]));
+    if !win.settled {
+        hand_on_reading(win, looks);
+    }
+}
+
+/// Gives the renderer the window's reading, if it has one yet. A new renderer
+/// would else start without it.
+fn hand_on_reading(win: &mut ManagedWindow, looks: &Looks) {
+    let reading = win.tracker.reading();
+    if reading == BackdropReading::default() {
+        return;
+    }
+    if let Some(renderer) = win.renderer.as_mut() {
+        renderer.set_backdrop_luma(reading.luma);
+    }
+    // Only vibrancy puts the reading into the look.
+    if looks.vibrancy > 0.001 {
+        send_look(win, looks);
+    }
 }
 
 /// Hands the window's wished look, adapted, to its renderer.
@@ -490,9 +594,18 @@ fn run_worker(
             {
                 // Drop the existing DirectComposition lower target before re-attaching.
                 win.renderer = None;
-                match attach_renderer(hwnd, win.options, win.liquid, &looks, &win.lenses) {
+                match attach_renderer(
+                    hwnd,
+                    win.options,
+                    win.liquid,
+                    &looks,
+                    &mut win.source,
+                    fallback_image(&shared),
+                    &win.lenses,
+                ) {
                     Ok(reattached) => {
                         win.renderer = Some(reattached);
+                        hand_on_reading(win, &looks);
                         win.waiting_since = None;
                         win.last_pacing = None;
                     }
@@ -512,11 +625,20 @@ fn run_worker(
                 }
                 // Drop any previous renderer so its DirectComposition target is freed first.
                 win.renderer = None;
-                match attach_renderer(hwnd, win.options, win.liquid, &looks, &win.lenses) {
+                match attach_renderer(
+                    hwnd,
+                    win.options,
+                    win.liquid,
+                    &looks,
+                    &mut win.source,
+                    fallback_image(&shared),
+                    &win.lenses,
+                ) {
                     Ok(reattached) => {
                         #[cfg(test)]
                         tests::count_rebuild(hwnd);
                         win.renderer = Some(reattached);
+                        hand_on_reading(win, &looks);
                         win.waiting_since = None;
                         win.recovery.reset();
                         win.next_recovery_at = None;
@@ -607,38 +729,28 @@ fn run_worker(
                     win.frame_counter = win.frame_counter.saturating_add(1);
                     active_mode = win.renderer.as_ref().map(GlassRenderer::mode);
 
+                    win.settled = false;
                     // A solid pane has no blur to sample, so its next glass frame counts as the
                     // first one again.
                     let (_, solid) = looks.adapt(win.options.look, win.tracker.reading());
                     if solid.is_some() {
                         win.frame_counter = 0;
                     }
-                    // Sample 64-byte backdrop luma on first frame and every 8th frame thereafter.
+                    // Sample backdrop luma on first frame and every 8th frame thereafter.
                     // shortcut: a readback that fails on a first frame after solid is retried on
                     // the 8th and smoothed into the old value; retry sooner if that is ever seen.
-                    else if (win.frame_counter == 1 || win.frame_counter.is_multiple_of(8))
-                        && let Some(sample) = win
-                            .renderer
-                            .as_ref()
-                            .and_then(GlassRenderer::sample_tiny_backdrop_bgra)
-                    {
-                        // The first frame's value is taken whole, not smoothed.
-                        if win.frame_counter == 1 {
-                            win.tracker = BackdropTracker::default();
-                        }
-                        let reading = win.tracker.ingest_bgra(&sample);
-                        if let Some(renderer) = win.renderer.as_mut() {
-                            renderer.set_backdrop_luma(reading.luma);
-                        }
-                        if looks.vibrancy > 0.001 {
-                            send_look(win, &looks);
-                        }
+                    else if win.frame_counter == 1 || win.frame_counter.is_multiple_of(8) {
+                        sample_backdrop(win, &looks);
                     }
                 }
                 Ok(false) => {
                     win.status = WindowStatus::Running;
                     active_mode = win.renderer.as_ref().map(GlassRenderer::mode);
                     metrics.record_skipped();
+                    // A window at rest draws no frame that would take the samples.
+                    if win.idle_sample_due(&looks) {
+                        sample_backdrop(win, &looks);
+                    }
                 }
                 // No frame yet: keep the renderer and ask again next turn.
                 Err(err) if keep_waiting(&err, win.waiting_since.get_or_insert(t0).elapsed()) => {
@@ -683,17 +795,59 @@ fn creation_look(options: GlassOptions, looks: &Looks) -> (GlassOptions, Option<
     (GlassOptions { look, ..options }, solid)
 }
 
+fn fallback_image(shared: &RwLock<SharedSnapshot>) -> Option<BackdropImage> {
+    shared.read().ok().and_then(|s| s.fallback.clone())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to make every capture on its thread fail.
+    static CAPTURE_FAILS: std::cell::Cell<Option<fn() -> CaptureError>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn attach_capture(hwnd: Hwnd, options: GlassOptions) -> Result<GlassRenderer, CaptureError> {
+    #[cfg(test)]
+    if let Some(failure) = CAPTURE_FAILS.get() {
+        return Err(failure());
+    }
+    GlassRenderer::attach(hwnd, CaptureConfig::default(), options)
+}
+
 /// The one way to build a window's renderer, so that none starts without its liquid values,
-/// lenses or adapted look.
+/// lenses or adapted look. Over `source` if the window has one, else over the screen.
+/// When that fails for good, `fallback` becomes the window's source.
 fn attach_renderer(
     hwnd: Hwnd,
     options: GlassOptions,
     liquid: LiquidParams,
     looks: &Looks,
+    source: &mut Option<Picture>,
+    fallback: Option<BackdropImage>,
     lenses: &[Option<LensSpec>; MAX_LENSES],
 ) -> Result<GlassRenderer, CaptureError> {
     let (options, solid) = creation_look(options, looks);
-    let mut renderer = GlassRenderer::attach(hwnd, CaptureConfig::default(), options)?;
+    let over = |(image, area): &Picture| GlassRenderer::attach_image(hwnd, image, *area, options);
+    let mut renderer = match source {
+        Some(picture) => over(picture)?,
+        None => match attach_capture(hwnd, options) {
+            Ok(renderer) => renderer,
+            Err(err) => {
+                let Some(image) = fallback.filter(|_| {
+                    !is_recoverable_error(&err)
+                        && inspect_window_visibility(hwnd)
+                            != crate::visibility::WindowVisibility::Destroyed
+                }) else {
+                    return Err(err);
+                };
+                log::warn!("vitrum cannot capture {hwnd:?}, showing the fallback: {err}");
+                let picture = (image, BackdropArea::Window);
+                let renderer = over(&picture)?;
+                *source = Some(picture);
+                renderer
+            }
+        },
+    };
     renderer.set_solid_backdrop(solid);
     renderer.set_liquid(liquid);
     for (slot, spec) in lenses.iter().enumerate() {
@@ -710,7 +864,24 @@ fn handle_cmd(
     looks: &mut Looks,
     shared: &Arc<RwLock<SharedSnapshot>>,
 ) -> bool {
+    // An attach over a picture differs only in the source the window starts with.
+    let (cmd, mut source) = match cmd {
+        EngineCmd::AttachImage {
+            hwnd,
+            picture,
+            options,
+        } => (EngineCmd::Attach { hwnd, options }, Some(picture)),
+        cmd => (cmd, None),
+    };
     match cmd {
+        // Turned into `Attach` above.
+        EngineCmd::AttachImage { .. } => true,
+        EngineCmd::SetFallbackImage(image) => {
+            if let Ok(mut snap) = shared.write() {
+                snap.fallback = image;
+            }
+            true
+        }
         EngineCmd::Attach { hwnd, mut options } => {
             // Drop any existing GlassRenderer (and its DirectComposition lower target) first.
             let liquid = windows
@@ -729,6 +900,7 @@ fn handle_cmd(
                         renderer: None,
                         options,
                         liquid,
+                        source,
                         lenses: [None; MAX_LENSES],
                         tracker: BackdropTracker::default(),
                         monitor: MonitorTracker::new(query_window_monitor(hwnd)),
@@ -738,6 +910,7 @@ fn handle_cmd(
                         status: WindowStatus::Paused(vis),
                         last_render: Instant::now() - Duration::from_secs(1),
                         frame_counter: 0,
+                        settled: true,
                         last_pacing: None,
                         was_rendered: false,
                         #[cfg(test)]
@@ -746,7 +919,16 @@ fn handle_cmd(
                 );
                 return true;
             }
-            match attach_renderer(hwnd, options, liquid, looks, &[None; MAX_LENSES]) {
+            let fallback = fallback_image(shared);
+            match attach_renderer(
+                hwnd,
+                options,
+                liquid,
+                looks,
+                &mut source,
+                fallback,
+                &[None; MAX_LENSES],
+            ) {
                 Ok(renderer) => {
                     windows.insert(
                         hwnd,
@@ -754,6 +936,7 @@ fn handle_cmd(
                             renderer: Some(renderer),
                             options,
                             liquid,
+                            source,
                             lenses: [None; MAX_LENSES],
                             tracker: BackdropTracker::default(),
                             monitor: MonitorTracker::new(query_window_monitor(hwnd)),
@@ -763,6 +946,7 @@ fn handle_cmd(
                             status: WindowStatus::Running,
                             last_render: Instant::now() - Duration::from_secs(1),
                             frame_counter: 0,
+                            settled: true,
                             last_pacing: None,
                             was_rendered: true,
                             #[cfg(test)]
@@ -784,6 +968,7 @@ fn handle_cmd(
                                 renderer: None,
                                 options,
                                 liquid,
+                                source,
                                 lenses: [None; MAX_LENSES],
                                 tracker: BackdropTracker::default(),
                                 monitor: MonitorTracker::new(query_window_monitor(hwnd)),
@@ -793,6 +978,7 @@ fn handle_cmd(
                                 status: WindowStatus::Recovering,
                                 last_render: Instant::now() - Duration::from_secs(1),
                                 frame_counter: 0,
+                                settled: true,
                                 last_pacing: None,
                                 was_rendered: false,
                                 #[cfg(test)]
@@ -962,6 +1148,14 @@ mod still;
 mod selfcheck_still;
 
 #[cfg(test)]
+#[path = "tests/fallback_image.rs"]
+mod fallback_image_tests;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_fallback_image.rs"]
+mod selfcheck_fallback_image;
+
+#[cfg(test)]
 #[path = "tests/engine.rs"]
 mod tests;
 
@@ -972,6 +1166,10 @@ mod selfcheck_first_frame;
 #[cfg(test)]
 #[path = "tests/selfcheck_keep_lenses.rs"]
 mod selfcheck_keep_lenses;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_reading_settles.rs"]
+mod selfcheck_reading_settles;
 
 #[cfg(test)]
 #[path = "tests/selfcheck_tone_after_solid.rs"]
