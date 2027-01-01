@@ -202,7 +202,11 @@ impl UiRect {
     /// Returns `true` if point `(px, py)` lies inside this rounded rectangle.
     #[must_use]
     pub fn hit_test(self, px: f32, py: f32, corner_radius: f32) -> bool {
-        if !px.is_finite() || !py.is_finite() || self.width <= 0.0 || self.height <= 0.0 {
+        // The fields are public, and `f32::max` inside the SDF would drop a NaN and answer a hit.
+        let nan = [self.x, self.y, self.width, self.height]
+            .iter()
+            .any(|v| v.is_nan());
+        if nan || !px.is_finite() || !py.is_finite() || self.width <= 0.0 || self.height <= 0.0 {
             return false;
         }
         let half_w = 0.5 * self.width;
