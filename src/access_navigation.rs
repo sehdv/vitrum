@@ -64,8 +64,12 @@ impl Accessible for GlassSidebar {
             return node;
         }
         let mut node = named(Role::Navigation, label, &[Action::Click, Action::Focus]);
-        let open = self.mode() == SidebarMode::Expanded || self.is_hover_expanded();
-        set_open(&mut node, open);
+        // Only the pointer holds a rail open: no key or mode change would close it.
+        if self.is_hover_expanded() {
+            node.set_expanded(true);
+        } else {
+            set_open(&mut node, self.mode() == SidebarMode::Expanded);
+        }
         node
     }
 }

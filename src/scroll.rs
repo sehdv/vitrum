@@ -90,6 +90,14 @@ impl Scroller {
         (self.content - self.viewport).max(0.0)
     }
 
+    /// Where a glide ends; the shown offset when nothing glides.
+    pub(crate) fn target(&self) -> f32 {
+        match self.motion {
+            Motion::Spring { to, .. } => to,
+            _ => self.offset,
+        }
+    }
+
     /// Starts a drag, stopping any movement at the shown offset.
     pub fn begin_drag(&mut self, pointer: f32) {
         if pointer.is_finite() {
@@ -125,12 +133,8 @@ impl Scroller {
 
     /// Glides `delta` px further; steps in quick succession add up.
     pub fn wheel(&mut self, delta: f32) {
-        let from = match self.motion {
-            Motion::Spring { to, .. } => to,
-            _ => self.offset,
-        };
         if delta.is_finite() {
-            self.scroll_to(from + delta);
+            self.scroll_to(self.target() + delta);
         }
     }
 
