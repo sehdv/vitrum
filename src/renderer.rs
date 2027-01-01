@@ -671,13 +671,18 @@ impl GlassRenderer {
             .last_frame
             .as_ref()
             .filter(|_| got_new_frame || got_new_picture);
-        self.watches.note(
+        // A still source's pictures are not compared: each new one is a change.
+        let pixels = new_frame
+            .filter(|_| got_new_frame)
+            .map(|f| (self.capture.device(), self.capture.context(), f.texture()));
+        self.watches.note_with(
             Instant::now(),
             win_rect,
             new_frame.map(|f| {
                 let size = (f.width(), f.height());
                 (f.dirty_regions(), f.monitor_rect(), size)
             }),
+            pixels,
         );
 
         let solid = self.solid.rgb.is_some();
@@ -1123,6 +1128,10 @@ mod selfcheck_solid_fill;
 #[cfg(test)]
 #[path = "tests/selfcheck_effects_solid.rs"]
 mod selfcheck_effects_solid;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_watch_without_list.rs"]
+mod selfcheck_watch_without_list;
 
 #[cfg(test)]
 mod tests {

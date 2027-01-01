@@ -135,6 +135,25 @@ impl WatchState {
 
     /// Records what changed behind a window of the given size.
     pub fn note(&mut self, now: Instant, window: (u32, u32), changed: Changed<'_>) {
+        self.note_by(now, window, |seen| match changed {
+            Changed::Everything => (seen[2] - seen[0]) * (seen[3] - seen[1]),
+            Changed::Areas(areas) => union_area(
+                areas
+                    .iter()
+                    .filter_map(|area| intersect(area.edges()?, seen))
+                    .collect(),
+            ),
+        });
+    }
+
+    /// Like [`Self::note`], with `changed_px` giving the changed pixels of each watch's part of
+    /// the window, `[left, top, right, bottom]`.
+    pub(crate) fn note_by(
+        &mut self,
+        now: Instant,
+        window: (u32, u32),
+        mut changed_px: impl FnMut([f64; 4]) -> f64,
+    ) {
         if !self.advance(now) {
             return;
         }
@@ -146,15 +165,7 @@ impl WatchState {
             let Some(seen) = intersect(rect, [0.0, 0.0, size[0], size[1]]) else {
                 continue;
             };
-            let px = match changed {
-                Changed::Everything => (seen[2] - seen[0]) * (seen[3] - seen[1]),
-                Changed::Areas(areas) => union_area(
-                    areas
-                        .iter()
-                        .filter_map(|area| intersect(area.edges()?, seen))
-                        .collect(),
-                ),
-            };
+            let px = changed_px(seen);
             if px >= f64::from(entry.watch.min_change_px.max(1)) {
                 entry.last_change = now;
                 if entry.phase == Phase::Resting {

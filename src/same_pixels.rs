@@ -27,12 +27,12 @@ use crate::types::{CaptureError, TextureRegion};
 const SAME_PS_HLSL: &str = r#"
 Texture2D<float4> current : register(t0);
 Texture2D<float4> kept : register(t1);
-cbuffer Origin : register(b0) { uint2 origin; uint2 unused; };
+cbuffer Origin : register(b0) { uint2 origin; uint2 at; };
 
 float4 ps_same(float4 pos : SV_Position) : SV_Target {
     uint2 p = uint2(pos.xy);
     float4 a = current.Load(int3(p + origin, 0));
-    float4 b = kept.Load(int3(p, 0));
+    float4 b = kept.Load(int3(p + at, 0));
     if (all(asuint(a) == asuint(b))) discard;
     return 1.0;
 }
@@ -132,14 +132,41 @@ impl SamePixels {
         region: TextureRegion,
         wait: Duration,
     ) -> bool {
-        let Some(kept) = &self.kept else {
-            return false;
-        };
-        let Some((format, r)) = clip(texture, region) else {
-            return false;
-        };
-        if (format, (r.width, r.height)) != (kept.format, kept.size) {
-            return false;
+        let whole = clip(texture, region).filter(|(_, r)| {
+            let kept = self.kept.as_ref();
+            kept.is_some_and(|k| (r.width, r.height) == k.size)
+        });
+        whole.is_some() && self.compare(context, texture, region, (0, 0), wait) == Some(true)
+    }
+
+    /// Like [`Self::same`] for a part of the copy: `region` of `texture` against the pixels of the
+    /// same size from `at` on in it. `None`: no answer, by an error or a late one.
+    pub(crate) fn same_part(
+        &self,
+        context: &ID3D11DeviceContext,
+        texture: &ID3D11Texture2D,
+        region: TextureRegion,
+        at: (u32, u32),
+    ) -> Option<bool> {
+        self.compare(context, texture, region, at, WAIT)
+    }
+
+    fn compare(
+        &self,
+        context: &ID3D11DeviceContext,
+        texture: &ID3D11Texture2D,
+        region: TextureRegion,
+        at: (u32, u32),
+        wait: Duration,
+    ) -> Option<bool> {
+        let kept = self.kept.as_ref()?;
+        let (format, r) = clip(texture, region)?;
+        let inside = |at: u32, part: u32, all: u32| at.checked_add(part).is_some_and(|e| e <= all);
+        if format != kept.format
+            || !inside(at.0, r.width, kept.size.0)
+            || !inside(at.1, r.height, kept.size.1)
+        {
+            return None;
         }
         let mut current = None;
         // SAFETY: `texture` is live; a texture without the bind flag gives an error.
@@ -149,9 +176,9 @@ impl SamePixels {
         };
         if viewed.is_err()
             || current.is_none()
-            || update_constant_buffer(context, &self.origin, &[r.x, r.y, 0, 0]).is_err()
+            || update_constant_buffer(context, &self.origin, &[r.x, r.y, at.0, at.1]).is_err()
         {
-            return false;
+            return None;
         }
         // A new query each time: one asked again while its last answer is pending can hand out
         // that old answer.
@@ -163,7 +190,7 @@ impl SamePixels {
         // SAFETY: `query` is a valid descriptor and `any_passed` a valid out-slot.
         let created = unsafe { self.device.CreateQuery(&query, Some(&mut any_passed)) };
         let (Ok(()), Some(any_passed)) = (created, any_passed) else {
-            return false;
+            return None;
         };
         let viewport = D3D11_VIEWPORT {
             TopLeftX: 0.0,
@@ -207,14 +234,19 @@ impl SamePixels {
                 )
             };
             if read.is_err() {
-                return false;
+                return None;
             }
             match passed.0 {
                 // A removed device may answer with zeros.
                 // SAFETY: Plain status call on a live device.
-                0 => return unsafe { self.device.GetDeviceRemovedReason() }.is_ok(),
+                0 => {
+                    return unsafe { self.device.GetDeviceRemovedReason() }
+                        .is_ok()
+                        .then_some(true);
+                }
                 -1 if start.elapsed() < wait => std::thread::yield_now(),
-                _ => return false,
+                -1 => return None,
+                _ => return Some(false),
             }
         }
     }

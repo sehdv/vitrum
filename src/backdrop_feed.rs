@@ -11,6 +11,7 @@ use crate::backdrop_grid::BackdropGrid;
 use crate::calm::{CalmParams, CalmPass};
 use crate::dirty::DEFAULT_BLUR_HALO_PX;
 use crate::grid_reader::GridReader;
+use crate::same_pixels::SamePixels;
 use crate::sensor::{BackdropEvent, Changed, WatchRect, WatchState};
 use crate::types::{CaptureError, ScreenRect, TextureRegion, crop_screen_rect_to_texture};
 
@@ -164,6 +165,43 @@ pub(crate) struct WatchFeed {
     pub(crate) noted: Option<ScreenRect>,
     pub(crate) echo: Option<Echo>,
     pub(crate) paused: bool,
+    /// What lay behind the window at the last look, for the frames without a list.
+    pub(crate) looked: Option<SamePixels>,
+    /// The copy in `looked` is from before a move or not made yet.
+    stale: bool,
+}
+
+/// The device, context and texture of a new frame.
+type Pixels<'a> = (
+    &'a ID3D11Device,
+    &'a ID3D11DeviceContext,
+    &'a ID3D11Texture2D,
+);
+
+/// Notes a frame without a list: each watch hears a change unless `same` says that its part of
+/// the window, `[left, top, right, bottom]`, looks as before. After one `None` it is not asked
+/// again, so a stalled GPU costs one wait. Returns `true` if the window as a whole may differ.
+pub(crate) fn note_unlisted(
+    state: &mut WatchState,
+    now: Instant,
+    (width, height): (u32, u32),
+    mut same: impl FnMut([f64; 4]) -> Option<bool>,
+) -> bool {
+    let whole = same([0.0, 0.0, f64::from(width), f64::from(height)]);
+    let mut stalled = whole.is_none();
+    state.note_by(now, (width, height), |seen| {
+        if whole == Some(true) {
+            return 0.0;
+        }
+        let answer = if stalled { None } else { same(seen) };
+        stalled |= answer.is_none();
+        if answer == Some(true) {
+            0.0
+        } else {
+            (seen[2] - seen[0]) * (seen[3] - seen[1])
+        }
+    });
+    whole != Some(true)
 }
 
 /// The changed areas of a new frame, if known, its monitor rect and its size.
@@ -172,25 +210,87 @@ type NewFrame<'a> = (Option<&'a [TextureRegion]>, ScreenRect, (u32, u32));
 impl WatchFeed {
     /// Takes in the window rect and a new frame, if one arrived.
     pub(crate) fn note(&mut self, now: Instant, window: ScreenRect, frame: Option<NewFrame>) {
+        self.note_with(now, window, frame, None);
+    }
+
+    /// Like [`Self::note`]; with the frame's `pixels`, a frame without a list changes only the
+    /// watches whose pixels differ.
+    pub(crate) fn note_with(
+        &mut self,
+        now: Instant,
+        window: ScreenRect,
+        frame: Option<NewFrame>,
+        pixels: Option<Pixels>,
+    ) {
         self.paused = false;
         if self.state.is_empty() {
+            self.looked = None;
             return;
         }
         let moved = self.noted != Some(window);
         self.noted = Some(window);
+        self.stale |= moved;
+        if let Some((device, ..)) = pixels
+            && self.looked.is_none()
+        {
+            self.looked = SamePixels::new(device).ok();
+            self.stale = true;
+        }
         let areas = frame.and_then(|(dirty, monitor, size)| {
             let presented = Echo::take(&mut self.echo, monitor, size);
             changed_in_window(dirty, window, monitor, &presented)
         });
-        let changed = match &areas {
-            _ if moved => Changed::Everything,
-            Some(areas) => Changed::Areas(areas),
-            // A frame without areas, or no frame at all.
-            None if frame.is_some() => Changed::Everything,
-            None => return,
+        let size = (window.width(), window.height());
+        // The part of the frame behind the window.
+        let behind = |monitor, (width, height): (u32, u32)| {
+            crop_screen_rect_to_texture(window, monitor, width, height)
         };
-        self.state
-            .note(now, (window.width(), window.height()), changed);
+        let mut differs = false;
+        match (&areas, frame) {
+            _ if moved => self.state.note(now, size, Changed::Everything),
+            (Some(areas), _) => {
+                let (width, height) = (size.0 as f32, size.1 as f32);
+                differs = areas.iter().any(|a| {
+                    a.x < width && a.x + a.width > 0.0 && a.y < height && a.y + a.height > 0.0
+                });
+                self.state.note(now, size, Changed::Areas(areas));
+            }
+            (None, Some((_, monitor, frame_size))) => {
+                if let (Some((_, context, texture)), Some(looked)) = (pixels, &self.looked) {
+                    let whole = behind(monitor, frame_size);
+                    differs = note_unlisted(&mut self.state, now, size, |[l, t, r, b]| {
+                        let x = |v: f64| window.left.saturating_add(v as i32);
+                        let y = |v: f64| window.top.saturating_add(v as i32);
+                        let part = ScreenRect {
+                            left: x(l.floor()),
+                            top: y(t.floor()),
+                            right: x(r.ceil()),
+                            bottom: y(b.ceil()),
+                        };
+                        let (width, height) = frame_size;
+                        let part = crop_screen_rect_to_texture(part, monitor, width, height);
+                        // Off the monitor nothing is captured, so nothing differs.
+                        whole.zip(part).map_or(Some(true), |(whole, part)| {
+                            let at = (part.x - whole.x, part.y - whole.y);
+                            looked.same_part(context, texture, part, at)
+                        })
+                    });
+                } else {
+                    self.state.note(now, size, Changed::Everything);
+                }
+            }
+            // No frame at all.
+            (None, None) => return,
+        }
+        if (self.stale || differs)
+            && let Some((_, context, texture)) = pixels
+            && let Some(looked) = &mut self.looked
+            && let Some((_, monitor, frame_size)) = frame
+            && let Some(region) = behind(monitor, frame_size)
+        {
+            looked.keep(context, texture, region);
+            self.stale = false;
+        }
     }
 
     /// Remembers a present of the glass at `window`; `partial` is in window pixels.
