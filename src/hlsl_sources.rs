@@ -101,6 +101,9 @@ cbuffer GlassConstants : register(b0) {
     float4 look_b;              // x = saturation, y = rim_light, z = grain, w = light_weight
     float4 tint_rgb_and_time;   // xyz = tint_rgb, w = time_secs
     float4 surface;             // x = pattern id, y = scale_px, z = depth, w = angle in radians
+    float4 liquid;              // x = merge_px, y = merge mask, z = lens corner power, w = presence
+    float4 corner_radii;        // tl, tr, br, bl; all -1 = shape_params.x
+    float4 frost_fade;          // xy = start, zw = gradient; all 0 = none
     GpuLens lenses[MAX_LENSES];
 };
 
@@ -135,6 +138,15 @@ float2 sdf_normal(float2 p, float2 half_size, float radius, float power) {
     float2 g = float2(dx, dy);
     float len = max(length(g), 1e-4);
     return g / len;
+}
+
+// The pane's radius in the quadrant of `p`; screen y points down.
+float pane_radius(float2 p) {
+    if (corner_radii.x < 0.0) {
+        return shape_params.x;
+    }
+    float2 side = p.y < 0.0 ? corner_radii.xy : corner_radii.wz;
+    return min(p.x < 0.0 ? side.x : side.y, min(shape_rect.z, shape_rect.w));
 }
 
 // Interleaved gradient noise (Jimenez 2014) for subtle, zero-banding frosted micro-grain.
@@ -177,7 +189,9 @@ float3 sample_backdrop(float2 local_uv, float frost, float clarity, float fold) 
     // The sharp capture extends past the window; the blur texture does not.
     float2 cap_uv = win_size_and_uv_min.zw + local_uv * capture_uv_size.xy;
     float3 sharp = sample_sharp_cubic(cap_uv);
-    if (frost <= 0.01) {
+    // The look's own frost, as for the blur passes: a gate on `frost` would let the
+    // fold appear at once when presence or gradient take it past 0.01.
+    if (look_a.x <= 0.01) {
         return sharp;
     }
     float2 clamped_local = clamp(local_uv, float2(0.001, 0.001), float2(0.999, 0.999));
@@ -369,23 +383,182 @@ float3 shade_refract(
     return float3(r, g, b);
 }
 
+// What one lens, or one merged group, contributes at a pixel.
+struct LensValues {
+    float dist;
+    float2 normal;
+    float2 nd;        // dome coordinate, -1..1 across the lens
+    float bevel;
+    float opacity;
+    float refraction; // boost
+    float rim;        // boost
+    float4 tint;
+};
+
+float lens_coverage(float dist) {
+    return smoothstep(0.75, -0.75, dist);
+}
+
+float2 lens_normal(GpuLens lens, float2 px) {
+    return sdf_normal(px - lens.rect.xy, lens.rect.zw, lens.params.x, liquid.z);
+}
+
+float contact_shadow(float dist, float opacity) {
+    return exp(-pow(max(dist, 0.0) / 10.0, 2.0) * 2.0) * 0.18 * opacity;
+}
+
+// Everything but the normal, which is only worth computing where it counts.
+LensValues lens_values(GpuLens lens, float2 px) {
+    float2 lp = px - lens.rect.xy;
+    LensValues v;
+    v.dist = sdf_box(lp, lens.rect.zw, lens.params.x, liquid.z);
+    v.normal = float2(0.0, 0.0);
+    v.nd = clamp(lp / max(lens.rect.zw, float2(1.0, 1.0)), float2(-1.0, -1.0), float2(1.0, 1.0));
+    v.bevel = min(min(lens.rect.z, lens.rect.w) * 0.72, 24.0);
+    v.opacity = lens.params.y;
+    v.refraction = lens.params.z;
+    v.rim = lens.params.w;
+    v.tint = lens.tint;
+    return v;
+}
+
+// How far apart the outlines of two lenses are.
+// shortcut: exact for circular corners only, so a diagonal pair of squircles counts as
+// farther apart than it is; follow liquid.z if such a pair is seen to shrink too late.
+float lens_gap(GpuLens a, GpuLens b) {
+    float ra = min(a.params.x, min(a.rect.z, a.rect.w));
+    float rb = min(b.params.x, min(b.rect.z, b.rect.w));
+    float2 d = abs(a.rect.xy - b.rect.xy) - (a.rect.zw - ra) - (b.rect.zw - rb);
+    return length(max(d, 0.0)) - ra - rb;
+}
+
+// A member fainter than one near it stands further out: it joins as a smaller droplet that
+// grows. `top` is the strongest opacity of the group, near or far.
+LensValues member_values(int idx, float2 px, int count, float top) {
+    GpuLens lens = lenses[idx];
+    LensValues v = lens_values(lens, px);
+    float k = max(liquid.x, 2.0); // soft edges 1.5 px wide still touch below this
+    float near_top = v.opacity; // what it grows towards
+    if (v.opacity < top) {
+        [loop]
+        for (int j = 0; j < count; j++) {
+            if (((uint)liquid.y & (1u << j)) != 0u) {
+                // Fully near where equal lenses bridge, not at all from the merge distance.
+                float near = smoothstep(k, 0.5 * k, lens_gap(lens, lenses[j]));
+                near_top = max(near_top, lerp(v.opacity, lenses[j].params.y, near));
+            }
+        }
+    }
+    float reach = min(lens.rect.z, lens.rect.w) + liquid.x + 2.0;
+    v.dist += (near_top - v.opacity) / near_top * reach; // exactly 0 at `near_top`
+    return v;
+}
+
+// Polynomial smooth minimum of the two distances; every value follows its weight.
+// `b` comes without its normal, which is read only if it has a weight.
+LensValues fold_lens(LensValues a, LensValues b, GpuLens b_lens, float2 px, float k) {
+    float h = k < 0.001
+        ? (b.dist < a.dist ? 1.0 : 0.0)
+        : saturate(0.5 + 0.5 * (a.dist - b.dist) / k);
+    if (h <= 0.0) {
+        return a;
+    }
+    // No blend: `a` may be a member parked far away, whose infinite distance and NaN
+    // normal would survive a weight of 0 in `lerp`.
+    if (h >= 1.0) {
+        b.normal = lens_normal(b_lens, px);
+        return b;
+    }
+    LensValues v;
+    v.dist = lerp(a.dist, b.dist, h) - k * h * (1.0 - h);
+    v.normal = lerp(a.normal, lens_normal(b_lens, px), h);
+    v.nd = lerp(a.nd, b.nd, h);
+    v.bevel = lerp(a.bevel, b.bevel, h);
+    v.opacity = lerp(a.opacity, b.opacity, h);
+    v.refraction = lerp(a.refraction, b.refraction, h);
+    v.rim = lerp(a.rim, b.rim, h);
+    // A colour counts as much as its lens shows it: weighted by strength.
+    float s = lerp(a.tint.a, b.tint.a, h);
+    v.tint = float4(lerp(a.tint.rgb, b.tint.rgb, h * b.tint.a / max(s, 1e-6)), s);
+    return v;
+}
+
+// Draws a lens, or a merged group, over `col`.
+float3 draw_lens(
+    float3 col,
+    LensValues v,
+    float alpha,
+    float2 local_uv,
+    float2 inv_win,
+    float frost,
+    float refraction,
+    float dispersion,
+    float rim_light
+) {
+    float dome_z = sqrt(saturate(1.0 - dot(v.nd, v.nd) * 0.88));
+    float3 n3 = normalize(float3(v.nd * 0.92, dome_z));
+
+    float3 l_col = shade_refract(
+        local_uv,
+        inv_win,
+        v.normal,
+        v.dist,
+        v.bevel,
+        // A lens in a clear look reads the sharp picture only, at every presence.
+        look_a.x * 0.18 <= 0.01 ? 0.0 : frost * 0.18,
+        saturate(refraction * v.refraction),
+        saturate(dispersion * 1.25),
+        float2(0.0, 0.0),
+        0.0
+    );
+
+    // Volumetric Beer-Lambert tint absorption for translucent stained crystal droplets.
+    float l_tint_a = saturate(v.tint.a);
+    if (l_tint_a > 0.001) {
+        l_col = beer_lambert_absorb(l_col, v.tint.rgb, l_tint_a, 0.75);
+        l_col = lerp(l_col, v.tint.rgb, l_tint_a * 0.42);
+    }
+
+    float l_ndotv = saturate(n3.z);
+    float l_fresnel = fresnel_schlick(l_ndotv);
+
+    float3 light_dir = normalize(float3(-0.48, -0.78, 0.40));
+    float3 bounce_dir = normalize(float3(0.45, 0.76, 0.46));
+    float spec_dome = pow(saturate(dot(n3, light_dir)), 28.0);
+    float caustic = pow(saturate(dot(n3, bounce_dir)), 6.0) * 0.28;
+    float l_rim = smoothstep(-2.2, 0.0, v.dist) * smoothstep(0.75, -0.35, v.dist);
+
+    float l_spec = (spec_dome * 0.85 + l_rim * 0.55 + l_fresnel * 0.28 + caustic) * rim_light * v.rim;
+    l_col = saturate(l_col + float3(1.0, 0.99, 0.97) * l_spec * 0.72);
+
+    // `lerp` at 1 can round away from l_col and leak what lies under the lens.
+    return alpha >= 1.0 ? l_col : lerp(col, l_col, alpha);
+}
+
 float4 ps_glass(PsIn i) : SV_Target {
+    // Presence scales the whole effect; the pane's alpha stays.
+    float presence = liquid.w;
+    if (presence <= 0.0) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+
     float2 win_size = max(win_size_and_uv_min.xy, float2(1.0, 1.0));
     float2 inv_win = 1.0 / win_size;
     float2 px = i.uv * win_size;
 
     float2 p = px - shape_rect.xy;
-    float d = sdf_box(p, shape_rect.zw, shape_params.x, shape_params.y);
+    float radius = pane_radius(p);
+    float d = sdf_box(p, shape_rect.zw, radius, shape_params.y);
     float shape_alpha = smoothstep(0.75, -0.75, d);
 
     // Analytical soft drop shadow outside the main glass shape.
     float shadow_alpha = 0.0;
     if (shadow_params.x > 0.001 && shape_alpha < 0.999) {
         float2 sp = px - (shape_rect.xy + float2(0.0, shadow_params.z));
-        float sd = sdf_box(sp, shape_rect.zw, shape_params.x, shape_params.y);
+        float sd = sdf_box(sp, shape_rect.zw, pane_radius(sp), shape_params.y);
         float blur = max(shadow_params.y, 1.0);
         float t = max(sd, 0.0) / blur;
-        shadow_alpha = exp(-t * t * 2.5) * shadow_params.x * (1.0 - shape_alpha);
+        shadow_alpha = exp(-t * t * 2.5) * shadow_params.x * presence * (1.0 - shape_alpha);
     }
 
     // Ahead of the early return: `ddx` needs all four pixels of a quad to get here.
@@ -395,9 +568,17 @@ float4 ps_glass(PsIn i) : SV_Target {
     [branch]
     if (surface.x > 0.5 && surface.z > 0.0) {
         s = relief_slope(p);
-        relief = s * surface.z * min(surface.y * 0.5, 24.0);
+        // While presence flattens the relief, the fold reads it at least 0.55 deep, or at
+        // its own depth if shallower, and fades by the factor below, so it falls once.
+        float product = surface.z * presence;
+        float depth = max(product, min(surface.z, 0.55));
+        relief = s * depth * min(surface.y * 0.5, 24.0);
         // Where neighbours read far apart, sharp lines would break into dots.
         fold = smoothstep(0.8, 1.8, max(length(ddx(relief)), length(ddy(relief))));
+        // At presence 1 the GPU's `product / depth` can miss 1 by a rounding step.
+        relief *= presence < 1.0 ? product / depth : 1.0;
+        // 1 at presence 1, and from a product of 0.45 up.
+        fold *= smoothstep(0.0, 1.0, max(2.25 * product, presence));
     }
 
     if (shape_alpha <= 0.001 && shadow_alpha <= 0.001) {
@@ -408,14 +589,15 @@ float4 ps_glass(PsIn i) : SV_Target {
     float out_alpha = shadow_alpha;
 
     if (shape_alpha > 0.001) {
-        float2 n = sdf_normal(p, shape_rect.zw, shape_params.x, shape_params.y);
-        float frost = look_a.x;
-        float tint_alpha = look_a.y;
-        float refraction = look_a.z;
+        float2 n = sdf_normal(p, shape_rect.zw, radius, shape_params.y);
+        float frost = look_a.x * presence;
+        float tint_alpha = look_a.y * presence;
+        float refraction = look_a.z * presence;
         float dispersion = look_a.w;
-        float saturation = look_b.x;
-        float rim_light = look_b.y;
-        float grain = look_b.z;
+        // Exactly look_b.x at presence 1, which a lerp need not be.
+        float saturation = look_b.x * presence + (1.0 - presence);
+        float rim_light = look_b.y * presence;
+        float grain = look_b.z * presence;
         float light_weight = look_b.w;
 
         float relief_light = 0.0;
@@ -427,8 +609,13 @@ float4 ps_glass(PsIn i) : SV_Target {
             relief_light = 0.35 * rim_light * surface.z * (pow(facing, 8.0) - pow(key.z, 8.0));
         }
 
+        // The gradient frosts the pane only; lenses keep `frost`.
+        float pane_frost = frost;
+        if (any(frost_fade.zw != 0.0)) {
+            pane_frost *= smoothstep(0.0, 1.0, dot(i.uv - frost_fade.xy, frost_fade.zw));
+        }
         float3 col = shade_refract(
-            i.uv, inv_win, n, d, shape_params.z, frost, refraction, dispersion, relief, fold
+            i.uv, inv_win, n, d, shape_params.z, pane_frost, refraction, dispersion, relief, fold
         );
         float edge_t = saturate(1.0 + d / max(shape_params.z, 1.0));
         float ndotv = saturate(1.0 - edge_t * 0.78);
@@ -451,7 +638,7 @@ float4 ps_glass(PsIn i) : SV_Target {
         // Interactive cursor specular sheen near the pointer.
         if (shape_params.w > 0.001) {
             float cdist = length(px - capture_uv_size.zw);
-            float sheen = exp(-(cdist * cdist) / (130.0 * 130.0)) * shape_params.w;
+            float sheen = exp(-(cdist * cdist) / (130.0 * 130.0)) * shape_params.w * presence;
             col = saturate(col + float3(1.0, 1.0, 1.0) * sheen * (0.09 + 0.25 * rim_band));
         }
 
@@ -462,66 +649,67 @@ float4 ps_glass(PsIn i) : SV_Target {
         }
 
         // Composite up to MAX_LENSES floating refractive glass pills in the same pass.
-        int lens_count = (int)shadow_params.w;
+        // Lenses of the merge group are one shape, drawn where its first member stands.
+        int lens_count = min((int)shadow_params.w, MAX_LENSES);
+        uint merge_mask = liquid.x > 0.0 ? (uint)liquid.y : 0u;
+        bool group_drawn = false;
+        float top = 0.0; // the largest opacity in the group
+        [loop]
+        for (int m = 0; m < lens_count; m++) {
+            if ((merge_mask & (1u << m)) != 0u) {
+                top = max(top, lenses[m].params.y);
+            }
+        }
         for (int idx = 0; idx < MAX_LENSES; idx++) {
             if (idx >= lens_count) {
                 break;
             }
-            GpuLens lens = lenses[idx];
-            float op = lens.params.y;
-            if (op <= 0.002) {
+            float op = lenses[idx].params.y;
+            bool grouped = (merge_mask & (1u << idx)) != 0u;
+            if (op <= 0.002 || (grouped && group_drawn)) {
                 continue;
             }
-            float2 lp = px - lens.rect.xy;
-            float ld = sdf_box(lp, lens.rect.zw, lens.params.x, 2.0);
-            float l_alpha = smoothstep(0.75, -0.75, ld) * op;
+            LensValues v;
+            if (grouped) {
+                v = member_values(idx, px, lens_count, top);
+            } else {
+                v = lens_values(lenses[idx], px);
+            }
+            // The strongest member by itself, so a fading one never thins another.
+            float own_alpha = lens_coverage(v.dist) * op;
+            float shade = contact_shadow(v.dist, op);
+            if (grouped || own_alpha > 0.001) {
+                v.normal = lens_normal(lenses[idx], px);
+            }
+            if (grouped) {
+                group_drawn = true;
+                int members = 1;
+                [loop]
+                for (int j = idx + 1; j < lens_count; j++) {
+                    float other_op = lenses[j].params.y;
+                    if (other_op > 0.002 && (merge_mask & (1u << j)) != 0u) {
+                        LensValues other = member_values(j, px, lens_count, top);
+                        own_alpha = max(own_alpha, lens_coverage(other.dist) * other_op);
+                        shade = max(shade, contact_shadow(other.dist, other_op));
+                        v = fold_lens(v, other, lenses[j], px, liquid.x);
+                        members++;
+                    }
+                }
+                // Left alone for one member, which must not change by rounding.
+                if (members > 1) {
+                    v.normal /= max(length(v.normal), 0.25);
+                }
+                shade = max(shade, contact_shadow(v.dist, v.opacity));
+            }
+            // Scaled here, so the merged outline does not depend on presence.
+            float alpha = max(lens_coverage(v.dist) * v.opacity, own_alpha) * presence;
+            shade *= presence;
 
             // Soft lens contact shadow on base glass.
-            float l_shad = exp(-pow(max(ld, 0.0) / 10.0, 2.0) * 2.0) * 0.18 * op * (1.0 - l_alpha);
-            col *= (1.0 - l_shad);
+            col *= (1.0 - shade * (1.0 - alpha));
 
-            if (l_alpha > 0.001) {
-                float2 ln = sdf_normal(lp, lens.rect.zw, lens.params.x, 2.0);
-                float2 nd = clamp(lp / max(lens.rect.zw, float2(1.0, 1.0)), float2(-1.0, -1.0), float2(1.0, 1.0));
-                float dome_z = sqrt(saturate(1.0 - dot(nd, nd) * 0.88));
-                float3 n3 = normalize(float3(nd * 0.92, dome_z));
-
-                float l_bevel = min(min(lens.rect.z, lens.rect.w) * 0.72, 24.0);
-                float3 l_col = shade_refract(
-                    i.uv,
-                    inv_win,
-                    ln,
-                    ld,
-                    l_bevel,
-                    frost * 0.18,
-                    saturate(refraction * lens.params.z),
-                    saturate(dispersion * 1.25),
-                    float2(0.0, 0.0),
-                    0.0
-                );
-
-                // Volumetric Beer-Lambert tint absorption for translucent stained crystal droplets.
-                float l_tint_a = saturate(lens.tint.a);
-                if (l_tint_a > 0.001) {
-                    l_col = beer_lambert_absorb(l_col, lens.tint.rgb, l_tint_a, 0.75);
-                    l_col = lerp(l_col, lens.tint.rgb, l_tint_a * 0.42);
-                }
-
-                float l_edge = saturate(1.0 + ld / max(l_bevel, 1.0));
-                float l_ndotv = saturate(n3.z);
-                float l_fresnel = fresnel_schlick(l_ndotv);
-
-                float3 light_dir = normalize(float3(-0.48, -0.78, 0.40));
-                float3 bounce_dir = normalize(float3(0.45, 0.76, 0.46));
-                float spec_dome = pow(saturate(dot(n3, light_dir)), 28.0);
-                float caustic = pow(saturate(dot(n3, bounce_dir)), 6.0) * 0.28;
-                float l_rim = smoothstep(-2.2, 0.0, ld) * smoothstep(0.75, -0.35, ld);
-
-                float l_spec = (spec_dome * 0.85 + l_rim * 0.55 + l_fresnel * 0.28 + caustic) * rim_light * lens.params.w;
-                l_col = saturate(l_col + float3(1.0, 0.99, 0.97) * l_spec * 0.72);
-
-                // `lerp` at 1 can round away from l_col and leak what lies under the lens.
-                col = l_alpha >= 1.0 ? l_col : lerp(col, l_col, l_alpha);
+            if (alpha > 0.001) {
+                col = draw_lens(col, v, alpha, i.uv, inv_win, frost, refraction, dispersion, rim_light);
             }
         }
 

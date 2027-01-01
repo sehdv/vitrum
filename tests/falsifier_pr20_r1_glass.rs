@@ -528,7 +528,7 @@ fn keeps_a_plain_backdrop_plain_under_every_pattern() {
 
 #[test]
 fn keeps_reeded_folds_fading_to_the_blur_at_every_depth() {
-    // Shallow glass included: it stretches the image without folding it, and must stay sharp.
+    // Shallower glass has a softer fold of its own, see `selfcheck_fold_presence`.
     let smooth = |low: f32, high: f32, v: f32| {
         let t = ((v - low) / (high - low)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
@@ -544,7 +544,7 @@ fn keeps_reeded_folds_fading_to_the_blur_at_every_depth() {
     for rig in rigs(hlsl_sources::VITRUM_GLASS_PS_HLSL) {
         let sharp = rig.backdrop(|_, _| [51; 3]);
         let blurred = rig.backdrop(|_, _| [204; 3]);
-        for depth in [0.1_f32, 0.3, 0.5, 0.55, 0.7, 1.0] {
+        for depth in [0.55_f32, 0.6, 0.7, 0.85, 1.0] {
             let surface = SurfaceRelief::new(GlassPattern::Reeded, scale, depth, 0.0).to_gpu();
             let mut c = constants(look, surface, false);
             c.shape_params[3] = 0.0;

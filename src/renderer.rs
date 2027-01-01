@@ -16,10 +16,12 @@ use crate::frame_bounds::visible_window_bounds;
 use crate::glass_shader::{GlassConstants, GlassPipeline};
 use crate::gpu_timer::GpuTimer;
 use crate::lens::{LensBank, LensSpec};
+use crate::liquid::{GpuLiquid, LiquidParams};
 use crate::look::{GlassPreset, LookParams};
 use crate::presenter::window_uv_rect;
 use crate::quality::{QualityTier, scaled_blur_dimensions};
 use crate::shape::{DropShadow, GlassShape};
+use crate::spring::Spring1D;
 use crate::types::{CaptureConfig, CaptureError, CaptureMode, Hwnd, ScreenRect};
 use crate::wgc::{CapturedFrame, MonitorCapture};
 
@@ -47,6 +49,58 @@ impl Default for GlassOptions {
     }
 }
 
+/// The window's liquid values with the spring that moves presence, kept apart so
+/// tests can drive them without a window.
+struct LiquidState {
+    params: LiquidParams,
+    presence: Spring1D,
+}
+
+impl LiquidState {
+    fn new() -> Self {
+        let params = LiquidParams::default();
+        Self {
+            params,
+            presence: Spring1D::new(params.presence, 18.0),
+        }
+    }
+
+    /// Returns `true` if anything changed. `snap` skips the spring.
+    fn set(&mut self, liquid: LiquidParams, snap: bool) -> bool {
+        let liquid = liquid.sanitized();
+        if self.params == liquid {
+            return false;
+        }
+        self.params = liquid;
+        if snap {
+            self.presence.snap(liquid.presence);
+        } else {
+            self.presence.set_target(liquid.presence);
+        }
+        true
+    }
+
+    fn is_animating(&self) -> bool {
+        self.presence.value != self.presence.target || self.presence.velocity != 0.0
+    }
+
+    /// Returns `true` if a new frame is due, the one that reaches the target included.
+    fn step(&mut self, dt_secs: f32) -> bool {
+        let moving = self.is_animating();
+        self.presence.step(dt_secs);
+        moving
+    }
+
+    fn gpu(&self, lenses: &LensBank) -> GpuLiquid {
+        // `to_gpu` clamps an overshooting presence.
+        LiquidParams {
+            presence: self.presence.value,
+            ..self.params
+        }
+        .to_gpu(lenses.packed_mask(self.params.merge_slots))
+    }
+}
+
 /// Renders live liquid and frosted glass behind a single Win32 `HWND`.
 pub struct GlassRenderer {
     hwnd: Hwnd,
@@ -58,6 +112,7 @@ pub struct GlassRenderer {
     srv_cache: SrvCache,
     options: GlassOptions,
     lenses: LensBank,
+    liquid: LiquidState,
     backdrop_luma: f32,
     cursor_px: Option<[f32; 2]>,
     last_frame: Option<CapturedFrame>,
@@ -97,6 +152,7 @@ impl GlassRenderer {
             srv_cache: SrvCache::new(6),
             options,
             lenses: LensBank::new(),
+            liquid: LiquidState::new(),
             backdrop_luma: 0.5,
             cursor_px: None,
             last_frame: None,
@@ -135,6 +191,14 @@ impl GlassRenderer {
         }
     }
 
+    /// Sets the window's liquid values. Presence springs to its new value, or
+    /// snaps to it while no frame has been drawn yet.
+    pub fn set_liquid(&mut self, liquid: LiquidParams) {
+        if self.liquid.set(liquid, !self.has_rendered_once) {
+            self.dirty = true;
+        }
+    }
+
     /// Sets or fades out a dynamic refractive lens (`slot` in `0..MAX_LENSES`).
     pub fn set_lens(&mut self, slot: usize, spec: Option<LensSpec>) {
         self.lenses.set(slot, spec);
@@ -166,10 +230,10 @@ impl GlassRenderer {
         }
     }
 
-    /// Returns `true` if any lens spring animation is currently in motion.
+    /// Returns `true` if a lens spring or the presence spring is in motion.
     #[must_use]
     pub fn is_animating(&self) -> bool {
-        self.lenses.is_animating()
+        self.lenses.is_animating() || self.liquid.is_animating()
     }
 
     /// Returns `true` if the underlying WGC capture item was closed by a display power-off or sleep event.
@@ -235,6 +299,10 @@ impl GlassRenderer {
         self.last_tick = now;
 
         let animating = self.lenses.step(dt);
+        // Stays set until a frame is drawn, so the settled value is never lost.
+        if self.liquid.step(dt) {
+            self.dirty = true;
+        }
         let win_rect = query_client_screen_rect(self.hwnd)?;
         let bounds_changed = self.last_window_rect != Some(win_rect);
 
@@ -332,7 +400,8 @@ impl GlassRenderer {
             self.options.cursor_sheen,
             self.started_at.elapsed().as_secs_f32(),
         )
-        .with_surface(self.options.look.surface.to_gpu());
+        .with_surface(self.options.look.surface.to_gpu())
+        .with_liquid(self.liquid.gpu(&self.lenses));
 
         let rtv = self.dcomp.backbuffer_rtv()?;
         self.dcomp.discard_backbuffer(&context);
@@ -405,6 +474,10 @@ fn query_client_screen_rect(hwnd: Hwnd) -> Result<ScreenRect, CaptureError> {
         bottom: rc.bottom,
     })
 }
+
+#[cfg(test)]
+#[path = "tests/selfcheck_liquid_state.rs"]
+mod selfcheck_liquid_state;
 
 #[cfg(test)]
 mod tests {

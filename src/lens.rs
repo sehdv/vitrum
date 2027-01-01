@@ -54,12 +54,7 @@ impl LensSpec {
     /// Sets the volumetric Beer-Lambert tint `(r, g, b, alpha)` for this lens.
     #[must_use]
     pub fn with_tint(mut self, r: f32, g: f32, b: f32, alpha: f32) -> Self {
-        self.tint_rgba = [
-            r.clamp(0.0, 1.0),
-            g.clamp(0.0, 1.0),
-            b.clamp(0.0, 1.0),
-            alpha.clamp(0.0, 1.0),
-        ];
+        self.tint_rgba = clamp_tint([r, g, b, alpha]);
         self
     }
 }
@@ -124,7 +119,7 @@ impl LensBank {
                 existing.opacity.set_target(clamp01(s.opacity));
                 existing.refraction_boost = clamp_boost(s.refraction_boost);
                 existing.rim_boost = clamp_boost(s.rim_boost);
-                existing.tint_rgba = s.tint_rgba;
+                existing.tint_rgba = clamp_tint(s.tint_rgba);
             }
             (Some(s), slot_ref) => {
                 let mut opacity = Spring1D::new(0.0, 26.0);
@@ -134,7 +129,7 @@ impl LensBank {
                     opacity,
                     refraction_boost: clamp_boost(s.refraction_boost),
                     rim_boost: clamp_boost(s.rim_boost),
-                    tint_rgba: s.tint_rgba,
+                    tint_rgba: clamp_tint(s.tint_rgba),
                     active: true,
                 });
             }
@@ -157,7 +152,7 @@ impl LensBank {
                     opacity: Spring1D::new(clamp01(s.opacity), 26.0),
                     refraction_boost: clamp_boost(s.refraction_boost),
                     rim_boost: clamp_boost(s.rim_boost),
-                    tint_rgba: s.tint_rgba,
+                    tint_rgba: clamp_tint(s.tint_rgba),
                     active: true,
                 });
             }
@@ -194,20 +189,38 @@ impl LensBank {
             .any(|l| !l.rect.is_settled() || !l.opacity.is_settled())
     }
 
+    /// Visible lenses with their slot numbers, in the order `pack_gpu` writes them.
+    fn packed(&self) -> impl Iterator<Item = (usize, &LensSlot)> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, lens)| Some((slot, lens.as_ref()?)))
+            .filter(|(_, lens)| {
+                let op = lens.opacity.value.clamp(0.0, 1.0);
+                let w = lens.rect.width.value.max(0.0);
+                let h = lens.rect.height.value.max(0.0);
+                !(op <= 0.002 || w < 1.0 || h < 1.0)
+            })
+    }
+
+    /// Turns a mask of slots into a mask of positions in the `pack_gpu` array.
+    #[must_use]
+    pub fn packed_mask(&self, slots: u16) -> u32 {
+        self.packed()
+            .enumerate()
+            .filter(|(_, (slot, _))| slots & (1 << slot) != 0)
+            .fold(0, |mask, (i, _)| mask | 1 << i)
+    }
+
     /// Packs all visible lenses into a fixed-size GPU array and returns `(array, active_count)`.
     #[must_use]
     pub fn pack_gpu(&self) -> ([GpuLens; MAX_LENSES], u32) {
         let mut out = [GpuLens::default(); MAX_LENSES];
         let mut count = 0usize;
-        for lens in self.slots.iter().flatten() {
+        for (_, lens) in self.packed() {
             let op = lens.opacity.value.clamp(0.0, 1.0);
-            let w = lens.rect.width.value.max(0.0);
-            let h = lens.rect.height.value.max(0.0);
-            if op <= 0.002 || w < 1.0 || h < 1.0 {
-                continue;
-            }
-            let half_w = 0.5 * w;
-            let half_h = 0.5 * h;
+            let half_w = 0.5 * lens.rect.width.value;
+            let half_h = 0.5 * lens.rect.height.value;
             let radius = lens.rect.radius.value.clamp(0.0, half_w.min(half_h));
             out[count] = GpuLens {
                 rect: [
@@ -231,6 +244,16 @@ fn clamp01(v: f32) -> f32 {
         v.clamp(0.0, 1.0)
     } else {
         0.0
+    }
+}
+
+/// A tint with a part that is not finite is no tint at all.
+#[inline]
+fn clamp_tint(t: [f32; 4]) -> [f32; 4] {
+    if t.iter().all(|v| v.is_finite()) {
+        t.map(|v| v.clamp(0.0, 1.0))
+    } else {
+        [0.0; 4]
     }
 }
 
