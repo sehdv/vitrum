@@ -407,6 +407,8 @@ fn a_destroyed_window_drops_events_and_grid() {
     let hwnd = window.hwnd();
     let engine = sensing(&window);
     grid_of(&engine, hwnd);
+    // The grid can arrive before the first status: without it "gone" would be seen at once.
+    assert!(wait_until(PATIENT, || engine.status(hwnd).is_some()));
     let mut snap = engine.shared.write().expect("lock");
     snap.keep_backdrop(hwnd, some_events(3), None);
     drop(snap);

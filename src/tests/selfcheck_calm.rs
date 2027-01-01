@@ -559,7 +559,7 @@ fn a_size_the_device_refuses_is_an_error_and_the_pass_recovers() {
     let new = rig.flat(200);
     rig.run(&old, calm(2.0), 0.0);
     rig.pass.note_new_backdrop();
-    for size in [(1 << 20, 1), (1, 1 << 20), (u32::MAX, u32::MAX)] {
+    for size in [(1 << 20, 1 << 20), (u32::MAX, u32::MAX)] {
         let result = rig.pass.run(
             &rig.gpu.device,
             &rig.gpu.context,

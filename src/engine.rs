@@ -1330,9 +1330,8 @@ fn handle_cmd(
         }
         EngineCmd::SetWatch { hwnd, id, watch } => {
             if let Some(win) = windows.get_mut(&hwnd) {
-                if win.sense.keep_watch(id, watch)
-                    && let Some(renderer) = win.renderer.as_mut()
-                {
+                let kept = win.sense.keep_watch(id, watch);
+                if let Some(renderer) = win.renderer.as_mut().filter(|_| kept) {
                     renderer.set_watch(id, watch);
                 }
             }
