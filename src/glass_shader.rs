@@ -262,6 +262,10 @@ mod selfcheck_merged_tint;
 mod selfcheck_far_member;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_faint_member.rs"]
+mod selfcheck_faint_member;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::blur::BlurPyramid;

@@ -422,11 +422,35 @@ LensValues lens_values(GpuLens lens, float2 px) {
     return v;
 }
 
-// A member fainter than `top` stands further out: it joins as a smaller droplet that grows.
-LensValues member_values(GpuLens lens, float2 px, float top, float merge_px) {
+// How far apart the outlines of two lenses are.
+// shortcut: exact for circular corners only, so a diagonal pair of squircles counts as
+// farther apart than it is; follow liquid.z if such a pair is seen to shrink too late.
+float lens_gap(GpuLens a, GpuLens b) {
+    float ra = min(a.params.x, min(a.rect.z, a.rect.w));
+    float rb = min(b.params.x, min(b.rect.z, b.rect.w));
+    float2 d = abs(a.rect.xy - b.rect.xy) - (a.rect.zw - ra) - (b.rect.zw - rb);
+    return length(max(d, 0.0)) - ra - rb;
+}
+
+// A member fainter than one near it stands further out: it joins as a smaller droplet that
+// grows. `top` is the strongest opacity of the group, near or far.
+LensValues member_values(int idx, float2 px, int count, float top) {
+    GpuLens lens = lenses[idx];
     LensValues v = lens_values(lens, px);
-    float reach = min(lens.rect.z, lens.rect.w) + merge_px + 2.0;
-    v.dist += (top - v.opacity) / top * reach; // exactly 0 at `top`
+    float k = max(liquid.x, 2.0); // soft edges 1.5 px wide still touch below this
+    float near_top = v.opacity; // what it grows towards
+    if (v.opacity < top) {
+        [loop]
+        for (int j = 0; j < count; j++) {
+            if (((uint)liquid.y & (1u << j)) != 0u) {
+                // Fully near where equal lenses bridge, not at all from the merge distance.
+                float near = smoothstep(k, 0.5 * k, lens_gap(lens, lenses[j]));
+                near_top = max(near_top, lerp(v.opacity, lenses[j].params.y, near));
+            }
+        }
+    }
+    float reach = min(lens.rect.z, lens.rect.w) + liquid.x + 2.0;
+    v.dist += (near_top - v.opacity) / near_top * reach; // exactly 0 at `near_top`
     return v;
 }
 
@@ -647,7 +671,7 @@ float4 ps_glass(PsIn i) : SV_Target {
             }
             LensValues v;
             if (grouped) {
-                v = member_values(lenses[idx], px, top, liquid.x);
+                v = member_values(idx, px, lens_count, top);
             } else {
                 v = lens_values(lenses[idx], px);
             }
@@ -664,7 +688,7 @@ float4 ps_glass(PsIn i) : SV_Target {
                 for (int j = idx + 1; j < lens_count; j++) {
                     float other_op = lenses[j].params.y;
                     if (other_op > 0.002 && (merge_mask & (1u << j)) != 0u) {
-                        LensValues other = member_values(lenses[j], px, top, liquid.x);
+                        LensValues other = member_values(j, px, lens_count, top);
                         own_alpha = max(own_alpha, lens_coverage(other.dist) * other_op);
                         shade = max(shade, contact_shadow(other.dist, other_op));
                         v = fold_lens(v, other, lenses[j], px, liquid.x);
