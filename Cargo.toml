@@ -13,6 +13,8 @@ categories = ["gui", "os::windows-apis", "rendering"]
 members = ["crates/vitrum-capi"]
 
 [dependencies]
+accesskit = "0.25.2"
+accesskit_windows = "0.35.3"
 log = "0.4"
 windows-collections = "0.3"
 windows-core = "0.62"
@@ -36,6 +38,7 @@ features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_Power",
@@ -53,6 +56,7 @@ features = [
 raw-window-handle = ["dep:raw-window-handle"]
 
 [dev-dependencies]
+accesskit_consumer = "0.39.3"
 env_logger = "0.11"
 
 [build-dependencies.windows]

@@ -1,6 +1,7 @@
 //! Floating liquid-glass dock with parabolic cursor magnification and sliding hover lens.
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -68,6 +69,25 @@ impl GlassDock {
                 None
             }
         }
+    }
+
+    /// Processes a key, returning `Some(clicked_index)` on Enter or Space over a hovered item.
+    ///
+    /// Arrows (wrapping), Home and End move the hover as the pointer would; Escape leaves.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<usize> {
+        let last = self.item_count - 1;
+        let index = match key {
+            KeyCode::Right => self.hovered.map_or(0, |i| (i + 1) % self.item_count),
+            KeyCode::Left => self.hovered.and_then(|i| i.checked_sub(1)).unwrap_or(last),
+            KeyCode::Home => 0,
+            KeyCode::End => last,
+            KeyCode::Enter | KeyCode::Space => return self.hovered,
+            KeyCode::Escape => return self.on_pointer(PointerEvent::Leave),
+            _ => return None,
+        };
+        let x = self.item_center_x(index);
+        let [_, y] = self.bounds.center();
+        self.on_pointer(PointerEvent::Move { x, y })
     }
 
     /// Advances all icon magnification springs by `dt_secs`. Returns `true` while animating.

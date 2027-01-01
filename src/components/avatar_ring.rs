@@ -1,6 +1,7 @@
 //! Circular liquid-glass avatar ring with presence state and spring hover lift.
 
 use crate::components::{InteractionState, PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -22,6 +23,8 @@ pub struct GlassAvatarRing {
     presence: PresenceState,
     state: InteractionState,
     scale: Spring1D,
+    /// Seconds left of the press pulse from a key click.
+    key_hold: f32,
 }
 
 impl GlassAvatarRing {
@@ -34,6 +37,7 @@ impl GlassAvatarRing {
             presence: PresenceState::Online,
             state: InteractionState::Idle,
             scale: Spring1D::new(1.0, 26.0),
+            key_hold: 0.0,
         }
     }
 
@@ -80,18 +84,30 @@ impl GlassAvatarRing {
                 self.state = InteractionState::Idle;
             }
         }
-        let target = match self.state {
-            InteractionState::Idle => 1.0,
-            InteractionState::Hovered => 1.08,
-            InteractionState::Pressed => 0.94,
-        };
-        self.scale.set_target(target);
+        self.retarget();
+        clicked
+    }
+
+    /// `Enter` and `Space` click, with a short press pulse. Returns `true` when clicked.
+    pub fn on_key(&mut self, key: KeyCode) -> bool {
+        let clicked = matches!(key, KeyCode::Enter | KeyCode::Space);
+        if clicked {
+            // Kept apart from `state`, so a later pointer `Up` cannot click.
+            self.key_hold = 0.12;
+            self.retarget();
+        }
         clicked
     }
 
     /// Advances the hover/press spring by `dt_secs`. Returns `true` while animating.
     pub fn step(&mut self, dt_secs: f32) -> bool {
-        self.scale.step(dt_secs)
+        let held = self.key_hold > 0.0;
+        if held && dt_secs.is_finite() && dt_secs > 0.0 {
+            self.key_hold -= dt_secs;
+            self.retarget();
+        }
+        // The step that ends the hold reports too: it changes the lens.
+        self.scale.step(dt_secs) || held
     }
 
     /// Returns the bounding rectangle for the presence indicator dot.
@@ -120,7 +136,7 @@ impl GlassAvatarRing {
             corner_radius: r,
             opacity: 1.0,
             tint_rgba: [0.0, 0.0, 0.0, 0.0],
-            refraction_boost: if self.state == InteractionState::Idle {
+            refraction_boost: if self.shown_state() == InteractionState::Idle {
                 1.15
             } else {
                 1.45
@@ -132,6 +148,23 @@ impl GlassAvatarRing {
                 PresenceState::Offline => 0.9,
             },
         }
+    }
+
+    /// The state as drawn: pressed while a key pulse lasts.
+    fn shown_state(&self) -> InteractionState {
+        if self.key_hold > 0.0 {
+            InteractionState::Pressed
+        } else {
+            self.state
+        }
+    }
+
+    fn retarget(&mut self) {
+        self.scale.set_target(match self.shown_state() {
+            InteractionState::Idle => 1.0,
+            InteractionState::Hovered => 1.08,
+            InteractionState::Pressed => 0.94,
+        });
     }
 
     fn hit_test(&self, x: f32, y: f32) -> bool {
