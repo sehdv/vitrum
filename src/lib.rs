@@ -85,6 +85,7 @@ mod press;
 mod quality;
 mod recovery;
 mod renderer;
+mod same_pixels;
 mod scroll;
 mod shader;
 mod shape;
