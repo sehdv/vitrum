@@ -126,7 +126,7 @@ fn input_on_odd_bounds_keeps_the_lenses_valid() {
             a.set_focused(true);
             a.text_changed(&Lines);
         }
-        let [x, y, width, height] = repaired(case);
+        let [x, y, width, _] = repaired(case);
         let (right, top) = (x + width - 4.0, y + 4.0);
         let events = [
             PointerEvent::Down {
