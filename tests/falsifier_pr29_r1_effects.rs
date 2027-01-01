@@ -107,9 +107,8 @@ impl Window {
         let _ = unsafe { ShowWindow(self.raw, how) };
     }
 
-    /// What the screen shows in the middle of the window, as BGRX bytes.
-    /// Raised first, as other programs open topmost windows too.
-    fn grab(&self) -> Vec<u8> {
+    /// Above every other window, as other programs open topmost ones too.
+    fn raise(&self) {
         unsafe {
             SetWindowPos(
                 self.raw,
@@ -122,6 +121,11 @@ impl Window {
             )
         }
         .expect("raise the test window");
+    }
+
+    /// What the screen shows in the middle of the window, as BGRX bytes.
+    fn grab(&self) -> Vec<u8> {
+        self.raise();
         let (x, y, w, h) = VIEW;
         let mut out = vec![0u8; (w * h * 4) as usize];
         let mut info = BITMAPINFO {
@@ -255,10 +259,21 @@ fn attach(engine: &GlassEngine, window: &Window, options: GlassOptions, what: &s
 }
 
 fn wait_drawn(engine: &GlassEngine, window: &Window, before: u64, what: &str) {
-    wait_for(&format!("{what}: a drawn frame"), || {
-        engine.status(window.id()) == Some(WindowStatus::Running)
-            && engine.metrics().frames_rendered > before
-    });
+    let start = Instant::now();
+    loop {
+        // A covered window draws nothing.
+        window.raise();
+        let status = engine.status(window.id());
+        let frames = engine.metrics().frames_rendered;
+        if status == Some(WindowStatus::Running) && frames > before {
+            break;
+        }
+        assert!(
+            start.elapsed() < LIMIT,
+            "{what}: no drawn frame within {LIMIT:?}, {status:?}, {frames} after {before}"
+        );
+        pump(Duration::from_millis(5));
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -288,6 +303,11 @@ fn renew(engine: &GlassEngine, window: &Window, how: Renewal, what: &str) {
                 matches!(engine.status(window.id()), Some(WindowStatus::Paused(_)))
             });
             reattach(engine, window);
+            // Still hidden when the worker takes the attach: it skips the window once a turn.
+            let skipped = engine.metrics().frames_skipped;
+            wait_for(&format!("{what}: attached while hidden"), || {
+                engine.metrics().frames_skipped >= skipped + 5
+            });
             let before = engine.metrics().frames_rendered;
             window.show(true);
             wait_drawn(engine, window, before, what);
