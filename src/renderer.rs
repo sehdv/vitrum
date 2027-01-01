@@ -15,7 +15,9 @@ use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
 
 use crate::backdrop::{BackdropArea, BackdropImage};
-use crate::backdrop_feed::{CalmGpu, CalmState, GridState, WatchFeed, changed_behind};
+use crate::backdrop_feed::{
+    CalmGpu, CalmState, GridState, WatchFeed, centre_sample, changed_behind, reading_region,
+};
 use crate::backdrop_grid::BackdropGrid;
 use crate::blur::BlurPyramid;
 use crate::calm::CalmParams;
@@ -687,8 +689,13 @@ impl GlassRenderer {
         let changed = calm_on
             && new_frame.is_some_and(|f| {
                 let size = (f.width(), f.height());
-                self.calm
-                    .changed(f.dirty_regions(), win_rect, f.monitor_rect(), size)
+                let (dirty, monitor) = (f.dirty_regions(), f.monitor_rect());
+                self.calm.changed(dirty, win_rect, monitor, size)
+                    // Frames without a list, or our present in other pieces, may change nothing.
+                    && !(got_new_frame
+                        && behind_window(win_rect, monitor, size)
+                            .zip(self.same_pixels.as_ref())
+                            .is_some_and(|(r, s)| s.same(self.capture.context(), f.texture(), r)))
             });
         if changed && let Some(calm) = &mut self.calm_gpu {
             calm.pass.note_new_backdrop();
@@ -1010,27 +1017,6 @@ fn behind_window(
     crop_screen_rect_to_texture(reach, monitor, width, height)
 }
 
-/// The middle of `area`, at most 4x4 pixels.
-fn centre_sample(area: TextureRegion) -> TextureRegion {
-    let width = area.width.min(4);
-    let height = area.height.min(4);
-    TextureRegion {
-        x: area.x + (area.width - width) / 2,
-        y: area.y + (area.height - height) / 2,
-        width,
-        height,
-    }
-}
-
-/// Where to read the brightness in a captured frame: the middle of the part behind the window.
-fn reading_region(
-    window: ScreenRect,
-    monitor: ScreenRect,
-    (width, height): (u32, u32),
-) -> Option<TextureRegion> {
-    crop_screen_rect_to_texture(window, monitor, width, height).map(centre_sample)
-}
-
 fn client_rect_to_screen_rect(
     origin_x: i32,
     origin_y: i32,
@@ -1105,6 +1091,10 @@ mod selfcheck_watch_feed;
 #[cfg(test)]
 #[path = "tests/selfcheck_calm_renderer.rs"]
 mod selfcheck_calm_renderer;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_calm_renderer_rest.rs"]
+mod selfcheck_calm_renderer_rest;
 
 #[cfg(test)]
 #[path = "tests/selfcheck_grid_renderer.rs"]

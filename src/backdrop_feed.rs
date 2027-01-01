@@ -21,6 +21,27 @@ const ECHO_FRAMES: u8 = 2;
 /// The shortest time from one grid request to the next.
 const GRID_PAUSE: Duration = Duration::from_millis(100);
 
+/// The middle of `area`, at most 4x4 pixels.
+pub(crate) fn centre_sample(area: TextureRegion) -> TextureRegion {
+    let width = area.width.min(4);
+    let height = area.height.min(4);
+    TextureRegion {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    }
+}
+
+/// Where to read the brightness in a captured frame: the middle of the part behind the window.
+pub(crate) fn reading_region(
+    window: ScreenRect,
+    monitor: ScreenRect,
+    (width, height): (u32, u32),
+) -> Option<TextureRegion> {
+    crop_screen_rect_to_texture(window, monitor, width, height).map(centre_sample)
+}
+
 /// Whether `parts`, all inside `target`, leave no pixel of it uncovered.
 pub(crate) fn covers(target: TextureRegion, parts: &[TextureRegion]) -> bool {
     // A gap starts at the top of `target` or where a part ends, so only those rows are checked.

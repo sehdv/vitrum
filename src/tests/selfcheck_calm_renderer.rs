@@ -534,8 +534,9 @@ fn the_calm_glass_shows_what_is_behind_the_window_like_the_live_one() {
             }
 
             scene.renderer.set_calm(calm(0.3, false));
-            scene.rest(|_| ());
-            assert_eq!(uv_rect(&scene.renderer), [0.0, 0.0, 1.0, 1.0]);
+            // Read right after each drawn frame: a later comparison of pixels uses the same slot.
+            let drawn = scene.rest(uv_rect);
+            assert_eq!(drawn.last(), Some(&[0.0, 0.0, 1.0, 1.0]), "{drawn:?}");
             assert!(live[2] < 0.9);
             let (size, left) = shown(&scene.renderer, 0.2);
             let (_, right) = shown(&scene.renderer, 0.8);
