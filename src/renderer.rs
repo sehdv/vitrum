@@ -15,7 +15,8 @@ use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
 
 use crate::backdrop::{BackdropArea, BackdropImage};
-use crate::backdrop_feed::{CalmGpu, CalmState, WatchFeed};
+use crate::backdrop_feed::{CalmGpu, CalmState, GridState, WatchFeed, changed_behind};
+use crate::backdrop_grid::BackdropGrid;
 use crate::blur::BlurPyramid;
 use crate::calm::CalmParams;
 use crate::d3d::SrvCache;
@@ -25,6 +26,7 @@ use crate::effects::{EffectClock, GlassEffects, GpuEffects};
 use crate::frame_bounds::visible_window_bounds;
 use crate::glass_shader::{GlassConstants, GlassOutline, GlassPipeline};
 use crate::gpu_timer::GpuTimer;
+use crate::grid_reader::GridReader;
 use crate::lens::{LensBank, LensSpec};
 use crate::liquid::{GpuLiquid, LiquidParams};
 use crate::look::{GlassPreset, LookParams};
@@ -254,6 +256,7 @@ pub struct GlassRenderer {
     watches: WatchFeed,
     calm: CalmState,
     calm_gpu: Option<CalmGpu>,
+    grid: GridState,
     solid: SolidBackdrop,
     outline: GlassOutline,
     backdrop_luma: f32,
@@ -296,8 +299,8 @@ impl GlassRenderer {
     /// Draws the glass over the app's own texture, on its device and immediate
     /// context, so call the renderer only from the thread that uses that context.
     /// The texture is never written; call [`Self::backdrop_changed`] after drawing
-    /// into it. A frame that is drawn clears the context's state, so set yours
-    /// again after [`Self::render_frame`]. Unusable textures are refused.
+    /// into it. A frame that is drawn or a grid that is read (see [`Self::set_grid`])
+    /// clears the context's state, so set yours again after [`Self::render_frame`]. Unusable textures are refused.
     pub fn attach_texture(
         hwnd: Hwnd,
         texture: &ID3D11Texture2D,
@@ -341,6 +344,7 @@ impl GlassRenderer {
             watches: WatchFeed::default(),
             calm: CalmState::default(),
             calm_gpu: None,
+            grid: GridState::default(),
             solid: SolidBackdrop::default(),
             outline: GlassOutline::default(),
             backdrop_luma: 0.5,
@@ -428,6 +432,19 @@ impl GlassRenderer {
             }
             self.dirty = true;
         }
+    }
+
+    /// Turns the brightness grid of what lies behind the window on or off; off by
+    /// default. [`Self::render_frame`] reads it after a change or a move, at most every
+    /// 100 ms. After a failed read it stays off.
+    pub fn set_grid(&mut self, on: bool) {
+        self.grid.set(on);
+    }
+
+    /// The newest grid not taken yet; never waits.
+    pub fn take_grid(&mut self) -> Option<BackdropGrid> {
+        self.grid.poll(self.capture.context());
+        self.grid.take()
     }
 
     /// Adds, replaces or (with `None`) removes a watch on what lies behind the
@@ -618,6 +635,8 @@ impl GlassRenderer {
         let bounds_changed = self.last_window_rect != Some(win_rect);
 
         let mut got_new_frame = false;
+        // A still source's new picture; it does not count as a new captured frame below.
+        let mut got_new_picture = false;
         match &mut self.capture {
             Capture::Monitor(monitor) => {
                 if let Some(frame) = monitor.try_latest_frame()? {
@@ -634,6 +653,7 @@ impl GlassRenderer {
                 let area = still.area_for(win_rect).ok_or(CaptureError::EmptyRegion)?;
                 if let Some(frame) = still.try_latest_frame(win_rect)? {
                     self.last_frame = Some(frame);
+                    got_new_picture = true;
                     // Stays set until drawn: a still source hands a change out once.
                     self.dirty |= self.solid.rgb.is_none();
                 }
@@ -670,6 +690,8 @@ impl GlassRenderer {
         if changed && let Some(calm) = &mut self.calm_gpu {
             calm.pass.note_new_backdrop();
         }
+
+        self.read_grid(win_rect, got_new_frame || got_new_picture);
 
         if !needs_redraw(got_new_frame, solid, bounds_changed, self.dirty, animating) {
             return Ok(false);
@@ -856,6 +878,7 @@ impl GlassRenderer {
         self.dcomp.present_dirty(present_dirty_rect)?;
         self.watches.presented(win_rect, present_dirty_rect);
         self.calm.presented(win_rect);
+        self.grid.presented(win_rect, present_dirty_rect);
         if let (Some(same_pixels), Some(region)) = (&mut self.same_pixels, behind) {
             same_pixels.keep(&context, frame.texture(), region);
         }
@@ -864,6 +887,71 @@ impl GlassRenderer {
         self.has_rendered_once = true;
         self.dirty = false;
         Ok(true)
+    }
+
+    /// Reads the screen behind the window for the grid when due, also on ticks that draw
+    /// nothing.
+    fn read_grid(&mut self, window: ScreenRect, got_new_frame: bool) {
+        if !self.grid.on || window.width() == 0 || window.height() == 0 {
+            return;
+        }
+        self.grid.poll(self.capture.context());
+        let Some(frame) = &self.last_frame else {
+            return;
+        };
+        let size = (frame.width(), frame.height());
+        let (dirty, monitor) = (frame.dirty_regions(), frame.monitor_rect());
+        let changed =
+            got_new_frame && changed_behind(&mut self.grid.echo, dirty, window, monitor, size);
+        // Not the tick's start: waiting for the first frame can take long.
+        let now = Instant::now();
+        // A failed poll has turned the grid off.
+        if self.grid.on
+            && self.grid.due(now, window, changed)
+            && !self.grid.under_way
+            && let Err(err) = self.request_grid(now, window)
+        {
+            self.grid.fail(&err);
+        }
+    }
+
+    fn request_grid(&mut self, now: Instant, window: ScreenRect) -> Result<(), CaptureError> {
+        let Some(frame) = &self.last_frame else {
+            return Ok(());
+        };
+        let device = self.capture.device().clone();
+        let context = self.capture.context().clone();
+        let size = (frame.width(), frame.height());
+        // Not cropped to the monitor, which would stretch what is left over the grid.
+        let (source, uv_rect) = match &self.capture {
+            Capture::Monitor(_) => {
+                let monitor = frame.monitor_rect();
+                let (w, h) = (size.0 as f32, size.1 as f32);
+                let uv_rect = [
+                    window.left.saturating_sub(monitor.left) as f32 / w,
+                    window.top.saturating_sub(monitor.top) as f32 / h,
+                    window.width() as f32 / w,
+                    window.height() as f32 / h,
+                ];
+                let source = self.srv_cache.get_or_create(&device, frame.texture())?;
+                (source, uv_rect)
+            }
+            Capture::Still(still) => {
+                // The app's leftovers on its context must not reach our draw.
+                // SAFETY: `context` is live.
+                unsafe { context.ClearState() };
+                let uv_rect = still.uv_rect(window).ok_or(CaptureError::EmptyRegion)?;
+                (top_level_view(&device, frame.texture())?, uv_rect)
+            }
+        };
+        let reader = match &mut self.grid.reader {
+            Some(reader) => reader,
+            none => none.insert(GridReader::new(&device)?),
+        };
+        if reader.request(&context, &source, size, uv_rect)? {
+            self.grid.asked(now);
+        }
+        Ok(())
     }
 }
 
@@ -1008,6 +1096,10 @@ mod selfcheck_watch_feed;
 #[cfg(test)]
 #[path = "tests/selfcheck_calm_renderer.rs"]
 mod selfcheck_calm_renderer;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_grid_renderer.rs"]
+mod selfcheck_grid_renderer;
 
 #[cfg(test)]
 #[path = "tests/selfcheck_finish_motion.rs"]

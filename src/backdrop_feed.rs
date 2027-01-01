@@ -1,20 +1,25 @@
 //! What the watches and calm glass learn from captured frames, apart from the renderer that feeds them.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device,
     ID3D11DeviceContext, ID3D11ShaderResourceView, ID3D11Texture2D,
 };
 
+use crate::backdrop_grid::BackdropGrid;
 use crate::calm::{CalmParams, CalmPass};
 use crate::dirty::DEFAULT_BLUR_HALO_PX;
+use crate::grid_reader::GridReader;
 use crate::sensor::{BackdropEvent, Changed, WatchRect, WatchState};
 use crate::types::{CaptureError, ScreenRect, TextureRegion, crop_screen_rect_to_texture};
 
 /// New frames after a present that may carry its echo: a frame already queued
 /// can come first.
 const ECHO_FRAMES: u8 = 2;
+
+/// The shortest time from one grid request to the next.
+const GRID_PAUSE: Duration = Duration::from_millis(100);
 
 /// Whether `parts`, all inside `target`, leave no pixel of it uncovered.
 pub(crate) fn covers(target: TextureRegion, parts: &[TextureRegion]) -> bool {
@@ -194,6 +199,111 @@ impl WatchFeed {
     }
 }
 
+/// Whether a new frame changed something behind the window. Our own present, as remembered in
+/// `echo`, does not: it would start the following or the reading anew for ever.
+pub(crate) fn changed_behind(
+    echo: &mut Option<Echo>,
+    dirty: Option<&[TextureRegion]>,
+    window: ScreenRect,
+    monitor: ScreenRect,
+    size: (u32, u32),
+) -> bool {
+    let presented = Echo::take(echo, monitor, size);
+    let halo = DEFAULT_BLUR_HALO_PX as f32;
+    let (width, height) = (window.width() as f32, window.height() as f32);
+    changed_in_window(dirty, window, monitor, &presented).is_none_or(|areas| {
+        areas.iter().any(|a| {
+            a.x < width + halo
+                && a.x + a.width > -halo
+                && a.y < height + halo
+                && a.y + a.height > -halo
+        })
+    })
+}
+
+/// The window's brightness grid: when to read it and what has been read.
+#[derive(Default)]
+pub(crate) struct GridState {
+    pub(crate) on: bool,
+    /// A read failed; the grid stays off.
+    failed: bool,
+    /// Something changed that no request has seen.
+    pending: bool,
+    /// A request whose result has not arrived; another cannot start.
+    pub(crate) under_way: bool,
+    asked: Option<Instant>,
+    /// The window rect of the last tick; `None` counts as moved.
+    window: Option<ScreenRect>,
+    pub(crate) echo: Option<Echo>,
+    /// Made on the first request.
+    pub(crate) reader: Option<GridReader>,
+    ready: Option<BackdropGrid>,
+}
+
+impl GridState {
+    /// Off lets go of everything, also of a request under way and a grid not taken.
+    pub(crate) fn set(&mut self, on: bool) {
+        if self.on != on && !self.failed {
+            *self = Self {
+                on,
+                ..Self::default()
+            };
+        }
+    }
+
+    /// Takes in one tick and returns `true` if a request is due.
+    pub(crate) fn due(&mut self, now: Instant, window: ScreenRect, changed: bool) -> bool {
+        let moved = self.window.replace(window) != Some(window);
+        self.pending |= changed || moved;
+        self.pending
+            && self
+                .asked
+                .is_none_or(|asked| now.saturating_duration_since(asked) >= GRID_PAUSE)
+    }
+
+    pub(crate) fn asked(&mut self, now: Instant) {
+        self.pending = false;
+        self.under_way = true;
+        self.asked = Some(now);
+    }
+
+    /// Keeps the result of the last request if the GPU is done with it.
+    pub(crate) fn poll(&mut self, context: &ID3D11DeviceContext) {
+        let Some(reader) = &mut self.reader else {
+            return;
+        };
+        match reader.try_take(context) {
+            Ok(Some(grid)) => {
+                self.ready = Some(grid);
+                self.under_way = false;
+            }
+            Ok(None) => {}
+            Err(err) => self.fail(&err),
+        }
+    }
+
+    /// The newest grid not taken yet.
+    pub(crate) fn take(&mut self) -> Option<BackdropGrid> {
+        self.ready.take()
+    }
+
+    /// Turns the grid off for good.
+    pub(crate) fn fail(&mut self, err: &CaptureError) {
+        log::warn!("the backdrop grid is off: {err}");
+        *self = Self {
+            failed: true,
+            ..Self::default()
+        };
+    }
+
+    /// A present of the glass at `window`; `partial` is in window pixels.
+    pub(crate) fn presented(&mut self, window: ScreenRect, partial: Option<ScreenRect>) {
+        if self.on {
+            self.echo = Some(Echo::of(window, partial));
+        }
+    }
+}
+
 /// What a calm history shows: window rect, monitor rect, frame size and whether it is blurred.
 pub(crate) type CalmPlace = (ScreenRect, ScreenRect, (u32, u32), bool);
 
@@ -238,8 +348,7 @@ impl CalmState {
         })
     }
 
-    /// Whether a new frame changed something behind the window. Our own present does not:
-    /// it would start the following anew for ever.
+    /// See [`changed_behind`].
     pub(crate) fn changed(
         &mut self,
         dirty: Option<&[TextureRegion]>,
@@ -247,17 +356,7 @@ impl CalmState {
         monitor: ScreenRect,
         size: (u32, u32),
     ) -> bool {
-        let presented = Echo::take(&mut self.echo, monitor, size);
-        let halo = DEFAULT_BLUR_HALO_PX as f32;
-        let (width, height) = (window.width() as f32, window.height() as f32);
-        changed_in_window(dirty, window, monitor, &presented).is_none_or(|areas| {
-            areas.iter().any(|a| {
-                a.x < width + halo
-                    && a.x + a.width > -halo
-                    && a.y < height + halo
-                    && a.y + a.height > -halo
-            })
-        })
+        changed_behind(&mut self.echo, dirty, window, monitor, size)
     }
 
     pub(crate) fn presented(&mut self, window: ScreenRect) {
