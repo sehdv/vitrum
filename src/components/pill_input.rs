@@ -2,15 +2,16 @@
 
 use crate::components::finite_or;
 use crate::components::{PointerEvent, UiRect};
+use crate::keybind::{KeyCode, Modifiers};
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
+use crate::text_edit::{TextEdit, TextEvent};
 
 /// Focusable liquid-glass text pill managing buffer editing, focus spring, and caret blink.
 #[derive(Debug, Clone)]
 pub struct GlassPillInput {
     bounds: UiRect,
-    text: String,
-    max_len: usize,
+    edit: TextEdit,
     focused: bool,
     focus_spring: Spring1D,
     blink_clock: f32,
@@ -22,8 +23,7 @@ impl GlassPillInput {
     pub fn new(bounds: UiRect, max_len: usize) -> Self {
         Self {
             bounds,
-            text: String::new(),
-            max_len: max_len.max(1),
+            edit: TextEdit::new("", max_len.max(1), false),
             focused: false,
             focus_spring: Spring1D::new(0.0, 28.0),
             blink_clock: 0.0,
@@ -49,26 +49,72 @@ impl GlassPillInput {
             .set_target(if focused { 1.0 } else { 0.0 });
     }
 
-    /// Appends a printable character when focused and within `max_len`.
+    /// Types a printable character at the caret when focused and within `max_len`.
     pub fn push_char(&mut self, ch: char) -> bool {
-        if !self.focused || ch.is_control() || self.text.chars().count() >= self.max_len {
-            return false;
-        }
-        self.text.push(ch);
-        self.blink_clock = 0.0;
-        true
+        let typed = self.focused && self.edit.type_char(ch);
+        self.show_caret_if(typed)
     }
 
-    /// Deletes the last character when focused. Returns `true` if removed.
+    /// Deletes the selection, or the unit before the caret, when focused.
+    /// Returns `true` if removed.
     pub fn backspace(&mut self) -> bool {
+        self.on_key(Modifiers::NONE, KeyCode::Backspace) == TextEvent::Edited
+    }
+
+    /// Replaces the selection with pasted or composed text when focused.
+    pub fn insert(&mut self, text: &str) -> bool {
+        let inserted = self.focused && self.edit.insert(text);
+        self.show_caret_if(inserted)
+    }
+
+    /// Removes the selection when focused and returns it for the clipboard.
+    pub fn cut(&mut self) -> Option<String> {
+        let cut = if self.focused { self.edit.cut() } else { None };
+        self.show_caret_if(cut.is_some());
+        cut
+    }
+
+    /// Returns the selection for the clipboard.
+    #[must_use]
+    pub fn copy(&self) -> Option<String> {
+        self.edit.copy()
+    }
+
+    /// Movement, deletion, select all, undo and redo when focused, as
+    /// [`TextEdit::on_key`]. Characters go to [`Self::push_char`].
+    pub fn on_key(&mut self, modifiers: Modifiers, key: KeyCode) -> TextEvent {
         if !self.focused {
-            return false;
+            return TextEvent::Unchanged;
         }
-        let popped = self.text.pop().is_some();
-        if popped {
+        let event = self.edit.on_key(modifiers, key);
+        self.show_caret_if(event != TextEvent::Unchanged);
+        event
+    }
+
+    /// Puts the caret at a clicked or dragged-to byte `offset` when focused.
+    pub fn set_caret(&mut self, offset: usize, extend: bool) {
+        self.move_caret(|edit| edit.set_caret(offset, extend));
+    }
+
+    /// Selects the word at byte `offset` (double-click) when focused.
+    pub fn select_word_at(&mut self, offset: usize) {
+        self.move_caret(|edit| edit.select_word_at(offset));
+    }
+
+    fn move_caret(&mut self, act: impl FnOnce(&mut TextEdit)) {
+        if self.focused {
+            let before = (self.edit.caret(), self.edit.selection());
+            act(&mut self.edit);
+            self.show_caret_if(before != (self.edit.caret(), self.edit.selection()));
+        }
+    }
+
+    /// Restarts the blink so the caret shows at once after a change.
+    fn show_caret_if(&mut self, changed: bool) -> bool {
+        if changed {
             self.blink_clock = 0.0;
         }
-        popped
+        changed
     }
 
     /// Advances focus spring and 1 Hz caret blink clock. Returns `true` while animating or focused.
@@ -89,7 +135,13 @@ impl GlassPillInput {
     /// Returns the current text content.
     #[must_use]
     pub fn text(&self) -> &str {
-        &self.text
+        self.edit.text()
+    }
+
+    /// The text with its caret and selection, for drawing.
+    #[must_use]
+    pub fn edit(&self) -> &TextEdit {
+        &self.edit
     }
 
     /// Emits the pill's [`LensSpec`], boosting rim and refraction when focused.
