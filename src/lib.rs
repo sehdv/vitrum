@@ -37,6 +37,14 @@
 //! assert!(pool.register_window(1, hwnd));
 //! ```
 
+mod access;
+mod access_actions;
+mod access_choices;
+mod access_compound;
+mod access_containers;
+mod access_navigation;
+mod access_values;
+mod access_window;
 mod blur;
 mod capture_pool;
 mod color;
@@ -91,6 +99,9 @@ mod visibility;
 mod wgc;
 mod win_chrome;
 
+pub use access::{AccessTree, Accessible};
+pub use access_window::{AccessAction, AccessError, AccessWindow};
+pub use accesskit;
 pub use blur::{MAX_BLUR_LEVELS, compute_mip_dimensions};
 pub use capture_pool::{CapturePoolRegistry, SharedCaptureKey};
 pub use color::{Oklab, mix_srgb_oklab, oklab_to_srgb, srgb_to_oklab};
@@ -139,6 +150,7 @@ pub use spring::{Spring1D, SpringRect};
 pub use surface::{GlassPattern, SurfaceRelief};
 pub use system_prefs::{
     SystemGlassPrefs, decode_argb_colorization, effective_look_for_prefs, query_system_glass_prefs,
+    query_window_rgb, solid_backdrop_for_prefs,
 };
 pub use text_edit::{TextEdit, TextEvent};
 pub use theme::GlassTheme;

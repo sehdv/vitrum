@@ -180,6 +180,38 @@ impl LensBank {
         animating
     }
 
+    /// Jumps every movement to its end and drops the lenses that were fading out.
+    /// Returns `true` if anything shown changed.
+    pub(crate) fn finish(&mut self) -> bool {
+        // Not the tint: it cannot change here, and a NaN in it never equals itself.
+        let shown = |bank: &Self| {
+            let lenses = bank.pack_gpu().0.map(|l| (l.rect, l.params));
+            let slots = bank.packed().fold(0u16, |m, (slot, _)| m | 1 << slot);
+            (lenses, slots)
+        };
+        let before = shown(self);
+        for slot in &mut self.slots {
+            if let Some(lens) = slot {
+                if lens.opacity.target <= 0.002 {
+                    *slot = None;
+                    continue;
+                }
+                let r = &mut lens.rect;
+                for s in [
+                    &mut r.x,
+                    &mut r.y,
+                    &mut r.width,
+                    &mut r.height,
+                    &mut r.radius,
+                    &mut lens.opacity,
+                ] {
+                    s.snap(s.target);
+                }
+            }
+        }
+        shown(self) != before
+    }
+
     /// Returns `true` if any lens slot is currently animating.
     #[must_use]
     pub fn is_animating(&self) -> bool {
@@ -265,6 +297,10 @@ fn clamp_boost(v: f32) -> f32 {
         1.0
     }
 }
+
+#[cfg(test)]
+#[path = "tests/selfcheck_lens_finish.rs"]
+mod selfcheck_lens_finish;
 
 #[cfg(test)]
 mod tests {

@@ -45,6 +45,24 @@ impl GlassChipGroup {
         }
     }
 
+    /// The number of chips.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.chips.len()
+    }
+
+    /// Whether chip `index` is selected, or `None` past the end.
+    #[must_use]
+    pub fn is_selected(&self, index: usize) -> Option<bool> {
+        self.chips.get(index).map(|c| c.selected)
+    }
+
+    /// Whether more than one chip can be selected at a time.
+    #[must_use]
+    pub fn multi_select(&self) -> bool {
+        self.multi_select
+    }
+
     /// Toggles chip `index`. Returns the new selected state if valid.
     pub fn toggle(&mut self, index: usize) -> Option<bool> {
         if index >= self.chips.len() {

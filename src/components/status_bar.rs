@@ -118,6 +118,12 @@ impl GlassStatusBar {
         self.hovered
     }
 
+    /// Returns the number of pills.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.items.len()
+    }
+
     /// Emits GPU [`LensSpec`]s for the active/hovered pills.
     #[must_use]
     pub fn lenses(&self) -> Vec<LensSpec> {

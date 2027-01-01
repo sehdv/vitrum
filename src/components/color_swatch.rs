@@ -101,6 +101,12 @@ impl GlassColorSwatch {
         self.ring_x.step(dt_secs)
     }
 
+    /// Returns the number of swatches.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.colors.len()
+    }
+
     /// Returns `(selected_index, selected_rgb)`.
     #[must_use]
     pub fn selected(&self) -> (usize, [f32; 3]) {

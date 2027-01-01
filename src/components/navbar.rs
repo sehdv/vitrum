@@ -124,6 +124,12 @@ impl GlassNavbar {
         self.hovered
     }
 
+    /// Returns the number of items, at least one.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.item_rects.len()
+    }
+
     /// Returns the GPU-ready [`LensSpec`] for the morphing active navbar pill.
     #[must_use]
     pub fn active_lens(&self) -> LensSpec {

@@ -43,12 +43,12 @@ fn odd_rects() -> impl Iterator<Item = UiRect> {
     })
 }
 
-fn has_nan(r: UiRect) -> bool {
-    [r.x, r.y, r.width, r.height].iter().any(|v| v.is_nan())
+fn is_finite(r: UiRect) -> bool {
+    [r.x, r.y, r.width, r.height].iter().all(|v| v.is_finite())
 }
 
 #[test]
-fn odd_fields_never_panic_and_nan_is_never_hit() {
+fn odd_fields_never_panic_and_only_finite_ones_are_hit() {
     let mut ran = 0_u64;
     for r in odd_rects() {
         for radius in ODD {
@@ -56,7 +56,7 @@ fn odd_fields_never_panic_and_nan_is_never_hit() {
                 for py in ODD {
                     ran += 1;
                     let hit = r.hit_test(px, py, radius);
-                    let want = !has_nan(r) && old(r, px, py, radius);
+                    let want = is_finite(r) && old(r, px, py, radius);
                     assert_eq!(hit, want, "{r:?} at ({px}, {py}), radius {radius}");
                 }
             }
@@ -124,7 +124,7 @@ fn rectangles_from_new_answer_as_before() {
 }
 
 #[test]
-fn literals_without_a_nan_answer_as_before() {
+fn finite_literals_answer_as_before_and_infinite_ones_are_never_hit() {
     let mut seed = 0x2545_f491_u32;
     let mut next = move || {
         seed ^= seed << 13;
@@ -146,9 +146,6 @@ fn literals_without_a_nan_answer_as_before() {
             width: value(),
             height: value(),
         };
-        if has_nan(r) {
-            continue;
-        }
         let radius = value();
         let c = r.center();
         for (px, py) in [
@@ -157,7 +154,8 @@ fn literals_without_a_nan_answer_as_before() {
             (value(), value()),
             (r.x + 1.0, c[1]),
         ] {
-            let want = old(r, px, py, radius);
+            // An infinite rectangle has no real size either and is never hit.
+            let want = is_finite(r) && old(r, px, py, radius);
             assert_eq!(
                 r.hit_test(px, py, radius),
                 want,

@@ -108,6 +108,12 @@ impl GlassSelect {
         self.open
     }
 
+    /// Returns the index of the selected option.
+    #[must_use]
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+
     /// Returns the currently selected label.
     #[must_use]
     pub fn selected_label(&self) -> &str {

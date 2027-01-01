@@ -112,6 +112,18 @@ impl GlassSidebar {
         self.width.step(dt_secs)
     }
 
+    /// Returns the persistent [`SidebarMode`].
+    #[must_use]
+    pub fn mode(&self) -> SidebarMode {
+        self.mode
+    }
+
+    /// Returns `true` while the pointer holds a `Compact` rail expanded.
+    #[must_use]
+    pub fn is_hover_expanded(&self) -> bool {
+        self.hover_expanded
+    }
+
     /// Returns the current animated width in pixels.
     #[must_use]
     pub fn current_width(&self) -> f32 {

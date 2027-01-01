@@ -97,6 +97,12 @@ impl GlassFab {
         self.expanded.then_some(self.highlight)
     }
 
+    /// Returns the number of speed-dial actions, between 1 and 6.
+    #[must_use]
+    pub fn action_count(&self) -> usize {
+        self.action_count
+    }
+
     /// Advances the expansion spring by `dt_secs`. Returns `true` while animating.
     pub fn step(&mut self, dt_secs: f32) -> bool {
         self.open.step(dt_secs)

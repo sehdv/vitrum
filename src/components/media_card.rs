@@ -98,6 +98,12 @@ impl GlassMediaCard {
     pub fn is_playing(&self) -> bool {
         self.playing
     }
+
+    /// Returns the place of the scrubber (`0.0..=1.0`).
+    #[must_use]
+    pub fn progress(&self) -> f32 {
+        self.scrubber.value()
+    }
 }
 
 #[cfg(test)]

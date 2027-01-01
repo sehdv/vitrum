@@ -78,6 +78,12 @@ impl GlassAccordion {
         Some(next)
     }
 
+    /// Whether section `index` is expanded, not how far it has animated; `None` past the end.
+    #[must_use]
+    pub fn is_expanded(&self, index: usize) -> Option<bool> {
+        self.sections.get(index).map(|sec| sec.expanded)
+    }
+
     /// Handles clicks on section headers, returning `Some(toggled_index)` if a header was clicked.
     pub fn on_pointer(&mut self, event: PointerEvent) -> Option<usize> {
         let PointerEvent::Down { x, y } = event else {
