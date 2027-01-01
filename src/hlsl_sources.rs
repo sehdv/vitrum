@@ -439,6 +439,12 @@ LensValues fold_lens(LensValues a, LensValues b, GpuLens b_lens, float2 px, floa
     if (h <= 0.0) {
         return a;
     }
+    // No blend: `a` may be a member parked far away, whose infinite distance and NaN
+    // normal would survive a weight of 0 in `lerp`.
+    if (h >= 1.0) {
+        b.normal = lens_normal(b_lens, px);
+        return b;
+    }
     LensValues v;
     v.dist = lerp(a.dist, b.dist, h) - k * h * (1.0 - h);
     v.normal = lerp(a.normal, lens_normal(b_lens, px), h);
@@ -447,7 +453,9 @@ LensValues fold_lens(LensValues a, LensValues b, GpuLens b_lens, float2 px, floa
     v.opacity = lerp(a.opacity, b.opacity, h);
     v.refraction = lerp(a.refraction, b.refraction, h);
     v.rim = lerp(a.rim, b.rim, h);
-    v.tint = lerp(a.tint, b.tint, h);
+    // A colour counts as much as its lens shows it: weighted by strength.
+    float s = lerp(a.tint.a, b.tint.a, h);
+    v.tint = float4(lerp(a.tint.rgb, b.tint.rgb, h * b.tint.a / max(s, 1e-6)), s);
     return v;
 }
 
