@@ -35,7 +35,7 @@ impl FocusManager {
 - Unregistering the focused element clears the focus; the next Tab continues at its place in the order.
 - move_towards: candidates have their centre in the 90 degree cone of the direction from the current centre; the nearest by distance along the direction plus twice the sideways distance wins, ties by order. No candidate: focus stays, None. Without focus it acts like Tab.
 - A press outside every element clears the focus. Move, Up and Leave do nothing.
-- Traps nest. While one is active only its members can be focused in any way; a press outside them changes nothing. Members may be registered later. pop_trap without a trap does nothing; an earlier element that is gone means no focus.
+- Traps nest. While one is active only its members can be focused in any way; a press outside them hides the ring and leaves the focus as it is. Members may be registered later. pop_trap without a trap does nothing; an earlier element that is gone means no focus.
 - Ring: 3 px outside the element's bounds, radius + 3, refraction_boost 1.6, rim_boost 2.0, no tint. Rectangle by SpringRect (omega 26), opacity by Spring1D (omega 26). It becomes visible by Tab and move_towards. Appearing from invisible it starts at the element, without gliding in from the last place. When the bounds of the focused element change it follows. None when fully invisible.
 - Non-finite bounds count as 0; output is always finite.
 
