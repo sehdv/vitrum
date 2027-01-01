@@ -246,6 +246,26 @@ mod selfcheck_compiled_widths;
 mod selfcheck_soft_seams;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_fold_full_presence.rs"]
+mod selfcheck_fold_full_presence;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_lens_frost_gate.rs"]
+mod selfcheck_lens_frost_gate;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_merged_tint.rs"]
+mod selfcheck_merged_tint;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_far_member.rs"]
+mod selfcheck_far_member;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_faint_member.rs"]
+mod selfcheck_faint_member;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::blur::BlurPyramid;

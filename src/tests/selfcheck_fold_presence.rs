@@ -16,10 +16,13 @@ const SIZE: u32 = 256;
 /// The reference depth and the factor, and what each is without this behaviour.
 const LINES: [(&str, &str); 2] = [
     (
-        "float depth = max(product, 0.55);",
+        "float depth = max(product, min(surface.z, 0.55));",
         "float depth = product;",
     ),
-    ("fold *= smoothstep(0.0, 1.0, 2.25 * product);", ""),
+    (
+        "fold *= smoothstep(0.0, 1.0, max(2.25 * product, presence));",
+        "",
+    ),
 ];
 
 type Paint = fn(u32, u32) -> u8;
@@ -361,6 +364,7 @@ fn attack_products_from_the_reference_up_are_untouched() {
     assert_eq!(cases, 200);
 }
 
+/// From the reference depth up; shallower glass at full presence folds by its own depth.
 #[test]
 fn attack_only_the_product_counts() {
     let rig = Rig::new();
@@ -373,13 +377,13 @@ fn attack_only_the_product_counts() {
     for pattern in folding() {
         for scale in [14.0, 48.0] {
             for (depth, presence) in [
-                (1.0, 0.1),
-                (1.0, 0.3),
-                (0.8, 0.55),
-                (1.0, 0.549),
                 (1.0, 0.551),
+                (1.0, 0.6),
+                (0.9, 0.9),
+                (0.8, 0.7),
                 (0.7, 0.9),
-                (0.4, 0.5),
+                (0.6, 0.95),
+                (0.56, 0.99),
             ] {
                 let by_hand = ResolvedLook {
                     frost: base.frost * presence,
@@ -428,7 +432,7 @@ fn attack_under_the_reference_the_fold_only_fades() {
                         }
                     })
                     .collect();
-                for (depth, presence) in [(product, 1.0), (1.0, product)] {
+                for (depth, presence) in [(0.55, product / 0.55), (1.0, product)] {
                     // The frost's own blur is under 1/255, so it shows as at most 1.
                     let off = worst(&at(depth, presence), &want);
                     assert!(off <= 2, "{pattern:?} {scale} {depth} {presence}: {off}");
