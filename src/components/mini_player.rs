@@ -1,6 +1,6 @@
 //! Liquid glass compact media mini-player.
 
-use crate::components::UiRect;
+use crate::components::{UiRect, finite_or};
 use crate::lens::LensSpec;
 
 /// Compact glass media mini-player.
@@ -18,7 +18,7 @@ impl GlassMiniPlayer {
         Self {
             bounds,
             playing,
-            progress: progress.clamp(0.0, 1.0),
+            progress: finite_or(progress, 0.0).clamp(0.0, 1.0),
         }
     }
 

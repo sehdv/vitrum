@@ -1,0 +1,3 @@
+time	what	why	evidence	result
+2026-12-31T05:24Z	A solid pane is filled by the renderer, not by changing the look in the engine	A locked test pins the look the engine sends, and the fill belongs to the solid backdrop	selfcheck_follow_prefs.rs:43-47	units 14c and 14
+2026-12-31T05:24Z	Lenses keep their own tint in high contrast	They mark the selected item	hlsl_sources.rs lens loop	known limit

@@ -1,6 +1,7 @@
 //! Morphing liquid-glass search pill / command palette capsule with spring expand/collapse.
 
 use crate::components::{PointerEvent, UiRect};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::SpringRect;
 
@@ -71,6 +72,19 @@ impl GlassSearchPill {
             }
         }
         false
+    }
+
+    /// Enter or Space expands the collapsed pill and Escape collapses the expanded one.
+    /// Every other key is left to the text field. Returns `true` if the pill changed.
+    pub fn on_key(&mut self, key: KeyCode) -> bool {
+        let expand = match key {
+            KeyCode::Enter | KeyCode::Space => true,
+            KeyCode::Escape => false,
+            _ => return false,
+        };
+        let changed = self.is_expanded != expand;
+        self.set_expanded(expand);
+        changed
     }
 
     /// Advances the morph spring by `dt_secs`. Returns `true` while morphing.

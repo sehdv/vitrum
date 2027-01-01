@@ -1,6 +1,7 @@
 //! Horizontal liquid-glass breadcrumb trail with a sliding hover pill lens.
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::{Spring1D, SpringRect};
 
@@ -39,30 +40,43 @@ impl GlassBreadcrumb {
         }
     }
 
+    /// Number of crumbs.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.item_rects.len()
+    }
+
     /// Processes pointer input. Returns `Some(crumb_index)` when a breadcrumb segment is clicked.
     pub fn on_pointer(&mut self, event: PointerEvent) -> Option<usize> {
         match event {
             PointerEvent::Move { x, y } => {
-                let hit = self.hit_crumb(x, y);
-                self.hovered = hit;
-                if let Some(idx) = hit {
-                    let r = self.item_rects[idx];
-                    self.lens
-                        .set_target(r.x, r.y, r.width, r.height, 0.5 * r.height);
-                    self.lens_opacity.set_target(1.0);
-                } else {
-                    self.lens_opacity.set_target(0.0);
-                }
+                self.hover(self.hit_crumb(x, y));
                 None
             }
             PointerEvent::Down { x, y } => self.hit_crumb(x, y),
             PointerEvent::Leave => {
-                self.hovered = None;
-                self.lens_opacity.set_target(0.0);
+                self.hover(None);
                 None
             }
             PointerEvent::Up { .. } => None,
         }
+    }
+
+    /// Moves the hovered crumb with Left and Right (no wrapping), Home and End;
+    /// with none hovered, Right starts at the first and Left at the last. Returns
+    /// `Some(crumb_index)` when Enter or Space clicks the hovered crumb.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<usize> {
+        let last = self.item_rects.len().checked_sub(1)?;
+        let index = match key {
+            KeyCode::Left => self.hovered.map_or(last, |i| i.saturating_sub(1)),
+            KeyCode::Right => self.hovered.map_or(0, |i| (i + 1).min(last)),
+            KeyCode::Home => 0,
+            KeyCode::End => last,
+            KeyCode::Enter | KeyCode::Space => return self.hovered,
+            _ => return None,
+        };
+        self.hover(Some(index));
+        None
     }
 
     /// Advances hover lens springs by `dt_secs`. Returns `true` while animating.
@@ -90,6 +104,18 @@ impl GlassBreadcrumb {
             rim_boost: 1.4,
             tint_rgba: [0.0, 0.0, 0.0, 0.0],
         })
+    }
+
+    fn hover(&mut self, crumb: Option<usize>) {
+        self.hovered = crumb;
+        if let Some(idx) = crumb {
+            let r = self.item_rects[idx];
+            self.lens
+                .set_target(r.x, r.y, r.width, r.height, 0.5 * r.height);
+            self.lens_opacity.set_target(1.0);
+        } else {
+            self.lens_opacity.set_target(0.0);
+        }
     }
 
     fn hit_crumb(&self, x: f32, y: f32) -> Option<usize> {
