@@ -144,25 +144,6 @@ impl DirectCompPresenter {
             }
         };
 
-        let waitable_handle = if swap_chain_flags != 0 {
-            if let Ok(sc2) = swap_chain.cast::<IDXGISwapChain2>() {
-                // SAFETY: Cap frame queue latency to 1 frame and take ownership of waitable event handle.
-                unsafe {
-                    let _ = sc2.SetMaximumFrameLatency(1);
-                    let handle = sc2.GetFrameLatencyWaitableObject();
-                    if handle.is_invalid() {
-                        None
-                    } else {
-                        Some(handle)
-                    }
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
         let raw_hwnd = HWND(hwnd.0 as *mut c_void);
         // SAFETY: `topmost = false` binds the lower DirectComposition target so the host UI
         // (e.g. GPUI) keeps the upper target (`topmost = true`) above the glass.
@@ -185,6 +166,26 @@ impl DirectCompPresenter {
         }
 
         let rtv = create_backbuffer_rtv(device, &swap_chain)?;
+
+        // Taken last: nothing below can fail, so only `Drop` has to close the handle.
+        let waitable_handle = if swap_chain_flags != 0 {
+            if let Ok(sc2) = swap_chain.cast::<IDXGISwapChain2>() {
+                // SAFETY: Cap frame queue latency to 1 frame and take ownership of waitable event handle.
+                unsafe {
+                    let _ = sc2.SetMaximumFrameLatency(1);
+                    let handle = sc2.GetFrameLatencyWaitableObject();
+                    if handle.is_invalid() {
+                        None
+                    } else {
+                        Some(handle)
+                    }
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
         Ok(Self {
             dcomp_device,
@@ -335,6 +336,10 @@ fn create_backbuffer_rtv(
         .map_err(|e| CaptureError::win("CreateRenderTargetView(backbuffer)", e))?;
     rtv.ok_or(CaptureError::Unsupported("backbuffer RTV null"))
 }
+
+#[cfg(test)]
+#[path = "tests/selfcheck_dcomp_handle.rs"]
+mod selfcheck_dcomp_handle;
 
 #[cfg(test)]
 mod tests {
