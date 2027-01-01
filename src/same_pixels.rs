@@ -38,8 +38,18 @@ float4 ps_same(float4 pos : SV_Position) : SV_Target {
 }
 "#;
 
-/// The longest `same` waits for the graphics card.
-const WAIT: Duration = Duration::from_millis(4);
+/// The longest `same` waits for the graphics card in an app.
+const APP_WAIT: Duration = Duration::from_millis(4);
+/// Tests also run on slow software rendering, where a late answer would count as a change.
+const WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(250)
+} else {
+    APP_WAIT
+};
+
+#[cfg(test)]
+#[path = "tests/same_pixels_wait.rs"]
+mod wait_tests;
 
 struct Kept {
     format: DXGI_FORMAT,
