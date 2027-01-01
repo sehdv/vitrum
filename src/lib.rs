@@ -89,6 +89,7 @@ mod snapshot;
 mod spring;
 mod surface;
 mod system_prefs;
+mod text_edit;
 mod theme;
 mod transition;
 mod types;
@@ -150,6 +151,7 @@ pub use system_prefs::{
     SystemGlassPrefs, decode_argb_colorization, effective_look_for_prefs, query_system_glass_prefs,
     query_window_rgb, solid_backdrop_for_prefs,
 };
+pub use text_edit::{TextEdit, TextEvent};
 pub use theme::GlassTheme;
 pub use transition::LookTransition;
 pub use types::{
