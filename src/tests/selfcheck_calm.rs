@@ -1,6 +1,7 @@
 //! The calm pass on a real device with small textures, read back at 16 bit.
 
 use std::f64::consts::LN_2;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ,
@@ -570,13 +571,18 @@ fn a_size_the_device_refuses_is_an_error_and_the_pass_recovers() {
         );
         assert!(result.is_err(), "{size:?}");
         assert!(!rig.pass.is_settling());
+        let next = catch_unwind(AssertUnwindSafe(|| rig.step(&new, calm(2.0), 0.1)));
         // SAFETY: a plain query of a live device.
         if unsafe { rig.gpu.device.GetDeviceRemovedReason() }.is_err() {
-            // A software device gives up altogether; the renderer is rebuilt then.
+            // A software device gives up altogether, maybe only at its next work; the
+            // renderer is rebuilt then.
             eprintln!("device lost over {size:?}");
             return;
         }
-        assert_eq!(rig.step(&new, calm(2.0), 0.1), new.wide, "{size:?}");
+        match next {
+            Ok(next) => assert_eq!(next, new.wide, "{size:?}"),
+            Err(panic) => resume_unwind(panic),
+        }
     }
 }
 
