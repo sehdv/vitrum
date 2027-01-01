@@ -54,12 +54,7 @@ impl LensSpec {
     /// Sets the volumetric Beer-Lambert tint `(r, g, b, alpha)` for this lens.
     #[must_use]
     pub fn with_tint(mut self, r: f32, g: f32, b: f32, alpha: f32) -> Self {
-        self.tint_rgba = [
-            r.clamp(0.0, 1.0),
-            g.clamp(0.0, 1.0),
-            b.clamp(0.0, 1.0),
-            alpha.clamp(0.0, 1.0),
-        ];
+        self.tint_rgba = clamp_tint([r, g, b, alpha]);
         self
     }
 }
@@ -124,7 +119,7 @@ impl LensBank {
                 existing.opacity.set_target(clamp01(s.opacity));
                 existing.refraction_boost = clamp_boost(s.refraction_boost);
                 existing.rim_boost = clamp_boost(s.rim_boost);
-                existing.tint_rgba = s.tint_rgba;
+                existing.tint_rgba = clamp_tint(s.tint_rgba);
             }
             (Some(s), slot_ref) => {
                 let mut opacity = Spring1D::new(0.0, 26.0);
@@ -134,7 +129,7 @@ impl LensBank {
                     opacity,
                     refraction_boost: clamp_boost(s.refraction_boost),
                     rim_boost: clamp_boost(s.rim_boost),
-                    tint_rgba: s.tint_rgba,
+                    tint_rgba: clamp_tint(s.tint_rgba),
                     active: true,
                 });
             }
@@ -157,7 +152,7 @@ impl LensBank {
                     opacity: Spring1D::new(clamp01(s.opacity), 26.0),
                     refraction_boost: clamp_boost(s.refraction_boost),
                     rim_boost: clamp_boost(s.rim_boost),
-                    tint_rgba: s.tint_rgba,
+                    tint_rgba: clamp_tint(s.tint_rgba),
                     active: true,
                 });
             }
@@ -281,6 +276,16 @@ fn clamp01(v: f32) -> f32 {
         v.clamp(0.0, 1.0)
     } else {
         0.0
+    }
+}
+
+/// A tint with a part that is not finite is no tint at all.
+#[inline]
+fn clamp_tint(t: [f32; 4]) -> [f32; 4] {
+    if t.iter().all(|v| v.is_finite()) {
+        t.map(|v| v.clamp(0.0, 1.0))
+    } else {
+        [0.0; 4]
     }
 }
 

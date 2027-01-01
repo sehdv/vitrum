@@ -195,6 +195,11 @@ impl App {
         self.focus.ring_lens()
     }
 
+    /// The focus passes over the slider while the sound is off.
+    fn passed_over(&self, id: FocusId) -> bool {
+        id == VOLUME && !self.sound.is_checked()
+    }
+
     /// Does what assistive technology asks, and prints it.
     pub fn apply(&mut self, action: &AccessAction) {
         let Some(id) = action.control else {
@@ -202,7 +207,7 @@ impl App {
         };
         println!("control {id}: {:?}", action.request.action);
         match (id, action.request.action) {
-            (_, Action::Focus) => {
+            (_, Action::Focus) if !self.passed_over(id) => {
                 self.focus.focus(id);
             }
             (RESET, Action::Click) => {
@@ -252,8 +257,7 @@ impl App {
         match key {
             KeyCode::Tab => {
                 self.focus.on_key(modifiers, key);
-                // The disabled slider is passed over.
-                if !self.sound.is_checked() && self.focused() == Some(VOLUME) {
+                if self.focused().is_some_and(|id| self.passed_over(id)) {
                     self.focus.on_key(modifiers, key);
                 }
             }

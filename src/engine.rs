@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::backdrop::{BackdropArea, BackdropImage};
 use crate::dpi::window_scale_factor;
-use crate::effects::GlassEffects;
+use crate::effects::{EffectClock, GlassEffects};
 use crate::glass_shader::GlassOutline;
 use crate::lens::{LensSpec, MAX_LENSES};
 use crate::liquid::LiquidParams;
@@ -357,6 +357,8 @@ struct ManagedWindow {
     options: GlassOptions,
     liquid: LiquidParams,
     effects: GlassEffects,
+    /// The time the effects have reached, kept for the renderers still to come.
+    effect_clock: EffectClock,
     /// The picture every renderer of this window is built over; `None`: the screen.
     source: Option<Picture>,
     /// The wanted lens of every slot, kept for the renderers still to come.
@@ -372,7 +374,8 @@ struct ManagedWindow {
     had_glass: bool,
     last_render: Instant,
     frame_counter: u64,
-    sampling: SampleRule,
+    /// Clear from a drawn frame until the reading has arrived at what is behind.
+    settled: bool,
     last_pacing: Option<Duration>,
     was_rendered: bool,
     /// Every look handed on by `send_look`: the renderer has no getters.
@@ -383,63 +386,64 @@ struct ManagedWindow {
     sent_effects: Vec<GlassEffects>,
 }
 
-/// Time without a drawn frame after which drawing counts as stopped.
-const QUIET_GAP: Duration = Duration::from_millis(100);
+/// How long a window over the screen draws nothing before it is sampled for that
+/// reason, so that a moving backdrop gets no samples beside those of its frames.
+const QUIET: Duration = Duration::from_millis(100);
 
-/// When to read the brightness behind a window.
-#[derive(Default)]
-struct SampleRule {
-    unread: bool,
-}
-
-impl SampleRule {
-    /// A frame was drawn. Returns `true` on the first and every 8th frame.
-    fn drawn(&mut self, frame: u64) -> bool {
-        self.unread = true;
-        frame == 1 || frame.is_multiple_of(8)
+impl ManagedWindow {
+    /// Whether the worker still has to come back to this window for its reading.
+    fn awaits_sample(&self, looks: &Looks) -> bool {
+        !self.settled
+            && self.renderer.is_some()
+            && self.status == WindowStatus::Running
+            // A solid pane shows nothing of what is behind it.
+            && looks.adapt(self.options.look, self.tracker.reading()).1.is_none()
     }
 
-    /// Nothing was drawn. Returns `true` once after drawing stops with an unread frame.
-    fn idle(&mut self, since_render: Duration) -> bool {
-        since_render >= QUIET_GAP && std::mem::take(&mut self.unread)
-    }
-
-    /// A reading succeeded.
-    fn read(&mut self) {
-        self.unread = false;
+    /// Whether to sample now, in a turn with nothing to draw.
+    fn idle_sample_due(&self, looks: &Looks) -> bool {
+        self.awaits_sample(looks) && (self.source.is_some() || self.last_render.elapsed() >= QUIET)
     }
 }
 
-/// The tinted look to give the renderer after a reading, if any.
-fn vibrant_look(
-    look: LookParams,
-    previous: BackdropReading,
-    reading: BackdropReading,
-    strength: f32,
-) -> Option<LookParams> {
-    // A NaN field never equals itself, so `set_look` would redraw for the same reading, forever.
-    #[allow(clippy::eq_op)]
-    let comparable = look == look;
-    (strength > 0.001 && (comparable || reading != previous))
-        .then(|| apply_vibrancy(look, reading, strength))
-}
-
-/// Reads the 64-byte backdrop sample and applies it to the tracker and the renderer.
+/// Samples what is behind the window.
 fn sample_backdrop(win: &mut ManagedWindow, looks: &Looks) {
-    let Some(sample) = win
+    let sample = win
         .renderer
         .as_ref()
-        .and_then(GlassRenderer::sample_tiny_backdrop_bgra)
-    else {
+        .and_then(GlassRenderer::sample_tiny_backdrop_bgra);
+    ingest_sample(win, looks, sample.as_deref());
+}
+
+/// Takes a sample into the reading and hands on what changed. The reading has
+/// settled when a sample changes nothing to speak of, or when there is none.
+fn ingest_sample(win: &mut ManagedWindow, looks: &Looks, sample: Option<&[u8]>) {
+    let before = win.tracker.reading();
+    // The first frame's value is taken whole, not smoothed.
+    if sample.is_some() && win.frame_counter == 1 {
+        win.tracker = BackdropTracker::default();
+    }
+    let reading = sample.map_or(before, |bgra| win.tracker.ingest_bgra(bgra));
+    let close = |a: f32, b: f32| (a - b).abs() < 0.001;
+    win.settled = close(before.luma, reading.luma)
+        && (0..3).all(|i| close(before.dominant_rgb[i], reading.dominant_rgb[i]));
+    if !win.settled {
+        hand_on_reading(win, looks);
+    }
+}
+
+/// Gives the renderer the window's reading, if it has one yet. A new renderer
+/// would else start without it.
+fn hand_on_reading(win: &mut ManagedWindow, looks: &Looks) {
+    let reading = win.tracker.reading();
+    if reading == BackdropReading::default() {
         return;
-    };
-    win.sampling.read();
-    let previous = win.tracker.reading();
-    let reading = win.tracker.ingest_bgra(&sample);
+    }
     if let Some(renderer) = win.renderer.as_mut() {
         renderer.set_backdrop_luma(reading.luma);
     }
-    if vibrant_look(win.options.look, previous, reading, looks.vibrancy).is_some() {
+    // Only vibrancy puts the reading into the look.
+    if looks.vibrancy > 0.001 {
         send_look(win, looks);
     }
 }
@@ -665,6 +669,7 @@ fn run_worker(
                     Ok(reattached) => {
                         win.renderer = Some(reattached);
                         win.had_glass = true;
+                        hand_on_reading(win, &looks);
                         win.waiting_since = None;
                         win.recovery.reset();
                         win.next_recovery_at = None;
@@ -699,6 +704,7 @@ fn run_worker(
                         tests::count_rebuild(hwnd);
                         win.renderer = Some(reattached);
                         win.had_glass = true;
+                        hand_on_reading(win, &looks);
                         win.waiting_since = None;
                         win.recovery.reset();
                         win.next_recovery_at = None;
@@ -769,9 +775,7 @@ fn run_worker(
             let starved = None;
             #[cfg(test)]
             let starved = tests::starve(hwnd);
-            // No wait: a window without a frame must not hold up the others.
-            let render_res =
-                starved.map_or_else(|| renderer.render_frame(Some(Duration::ZERO)), Err);
+            let render_res = starved.map_or_else(|| draw(renderer, &mut win.effect_clock), Err);
             if render_res.is_ok() {
                 win.waiting_since = None;
             }
@@ -787,7 +791,17 @@ fn run_worker(
                     win.frame_counter = win.frame_counter.saturating_add(1);
                     active_mode = win.renderer.as_ref().map(GlassRenderer::mode);
 
-                    if win.sampling.drawn(win.frame_counter) {
+                    win.settled = false;
+                    // A solid pane has no blur to sample, so its next glass frame counts as the
+                    // first one again.
+                    let (_, solid) = looks.adapt(win.options.look, win.tracker.reading());
+                    if solid.is_some() {
+                        win.frame_counter = 0;
+                    }
+                    // Sample backdrop luma on first frame and every 8th frame thereafter.
+                    // shortcut: a readback that fails on a first frame after solid is retried on
+                    // the 8th and smoothed into the old value; retry sooner if that is ever seen.
+                    else if win.frame_counter == 1 || win.frame_counter.is_multiple_of(8) {
                         sample_backdrop(win, &looks);
                     }
                 }
@@ -795,7 +809,8 @@ fn run_worker(
                     win.status = WindowStatus::Running;
                     active_mode = win.renderer.as_ref().map(GlassRenderer::mode);
                     metrics.record_skipped();
-                    if win.sampling.idle(win.last_render.elapsed()) {
+                    // A window at rest draws no frame that would take the samples.
+                    if win.idle_sample_due(&looks) {
                         sample_backdrop(win, &looks);
                     }
                 }
@@ -829,6 +844,15 @@ fn run_worker(
         metrics.update_state(windows.len(), active_mode, max_fps);
         publish_snapshot(&shared, &windows, metrics.snapshot());
     }
+}
+
+/// Renders a frame at the window's effect time, which the renderer moves on. No
+/// wait: a window without a frame must not hold up the others.
+fn draw(renderer: &mut GlassRenderer, clock: &mut EffectClock) -> Result<bool, CaptureError> {
+    renderer.set_effect_clock(*clock);
+    let drawn = renderer.render_frame(Some(Duration::ZERO));
+    *clock = renderer.effect_clock();
+    drawn
 }
 
 /// The options and solid colour a new renderer starts with. No frame has been
@@ -940,9 +964,9 @@ fn handle_cmd(
         }
         EngineCmd::Attach { hwnd, mut options } => {
             // Drop any existing GlassRenderer (and its DirectComposition lower target) first.
-            let (liquid, effects) = windows
+            let (liquid, effects, effect_clock) = windows
                 .remove(&hwnd)
-                .map_or_else(Default::default, |w| (w.liquid, w.effects));
+                .map_or_else(Default::default, |w| (w.liquid, w.effects, w.effect_clock));
             if let Some(look) = *global_look {
                 options.look = look;
             }
@@ -957,6 +981,7 @@ fn handle_cmd(
                         options,
                         liquid,
                         effects,
+                        effect_clock,
                         source,
                         lenses: [None; MAX_LENSES],
                         tracker: BackdropTracker::default(),
@@ -968,7 +993,7 @@ fn handle_cmd(
                         had_glass: false,
                         last_render: Instant::now() - Duration::from_secs(1),
                         frame_counter: 0,
-                        sampling: SampleRule::default(),
+                        settled: true,
                         last_pacing: None,
                         was_rendered: false,
                         #[cfg(test)]
@@ -997,6 +1022,7 @@ fn handle_cmd(
                             options,
                             liquid,
                             effects,
+                            effect_clock,
                             source,
                             lenses: [None; MAX_LENSES],
                             tracker: BackdropTracker::default(),
@@ -1008,7 +1034,7 @@ fn handle_cmd(
                             had_glass: true,
                             last_render: Instant::now() - Duration::from_secs(1),
                             frame_counter: 0,
-                            sampling: SampleRule::default(),
+                            settled: true,
                             last_pacing: None,
                             was_rendered: true,
                             #[cfg(test)]
@@ -1032,6 +1058,7 @@ fn handle_cmd(
                                 options,
                                 liquid,
                                 effects,
+                                effect_clock,
                                 source,
                                 lenses: [None; MAX_LENSES],
                                 tracker: BackdropTracker::default(),
@@ -1043,7 +1070,7 @@ fn handle_cmd(
                                 had_glass: false,
                                 last_render: Instant::now() - Duration::from_secs(1),
                                 frame_counter: 0,
-                                sampling: SampleRule::default(),
+                                settled: true,
                                 last_pacing: None,
                                 was_rendered: false,
                                 #[cfg(test)]
@@ -1169,10 +1196,12 @@ fn compute_worker_sleep(
     if windows.is_empty() {
         return Duration::from_millis(50);
     }
+    // Springs move only when drawn, so a paused window's movement cannot end.
     let any_anim = transitioning
-        || windows
-            .values()
-            .any(|w| w.renderer.as_ref().is_some_and(GlassRenderer::is_animating));
+        || windows.values().any(|w| {
+            !matches!(w.status, WindowStatus::Paused(_))
+                && w.renderer.as_ref().is_some_and(GlassRenderer::is_animating)
+        });
     if any_anim {
         return Duration::from_millis(8);
     }
@@ -1258,3 +1287,19 @@ mod selfcheck_retry_status;
 #[cfg(test)]
 #[path = "tests/selfcheck_still_effects.rs"]
 mod selfcheck_still_effects;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_effect_clock_kept.rs"]
+mod selfcheck_effect_clock_kept;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_reading_settles.rs"]
+mod selfcheck_reading_settles;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_tone_after_solid.rs"]
+mod selfcheck_tone_after_solid;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_hidden_rest.rs"]
+mod selfcheck_hidden_rest;

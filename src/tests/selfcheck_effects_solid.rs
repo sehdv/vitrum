@@ -287,6 +287,11 @@ fn the_first_frame_after_solid_has_the_current_effects() {
 fn moving_effects_ask_for_no_picture_while_solid() {
     let window = Window::new();
     let mut renderer = warp(&window);
+    // Moving grain asks for pictures only on a look that shows it.
+    renderer.set_look(crate::LookParams {
+        grain: 0.04,
+        ..Default::default()
+    });
     assert!(renderer.render_frame(None).expect("render"));
     // Without its window `render_frame` fails right after the clocks, so
     // `dirty` shows what they asked for.

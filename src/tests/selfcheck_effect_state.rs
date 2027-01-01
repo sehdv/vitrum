@@ -361,9 +361,15 @@ fn set_effects_dirties_a_live_renderer_and_frames_carry_the_phase() {
     // SAFETY: Owned window, shown without activating.
     let _ = unsafe { ShowWindow(window.0, SW_SHOWNOACTIVATE) };
     let target = Hwnd::new(window.0.0 as isize).expect("non-null HWND");
-    let Ok(mut renderer) =
-        GlassRenderer::attach(target, CaptureConfig::default(), GlassOptions::default())
-    else {
+    let options = GlassOptions {
+        // Moving grain asks for pictures only on a look that shows it.
+        look: crate::LookParams {
+            grain: 0.04,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let Ok(mut renderer) = GlassRenderer::attach(target, CaptureConfig::default(), options) else {
         eprintln!("SKIP: capture unavailable");
         return;
     };
