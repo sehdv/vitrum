@@ -10,7 +10,7 @@
 - [x] 2.1 Renderer notes watches (units/03-watch-renderer.md)
 - [x] 2.2 Renderer: calm (units/06-calm-renderer.md)
 - [x] 2.3 Renderer: grid (units/07-grid-renderer.md)
-- [ ] 2.4 Engine: watches, calm, grid
+- [x] 2.4 Engine: watches, calm, grid (units/08-engine-sense.md, units/09-still-pictures.md)
 - [ ] 2.5 README section and a showcase page
 
 ## 3. Proof

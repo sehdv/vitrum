@@ -1,13 +1,15 @@
 //! Thread-safe multi-window `GlassEngine` runtime with automatic visibility/occlusion
 //! skipping, AC/battery FPS pacing, and smoothed backdrop luminance tracking.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::backdrop::{BackdropArea, BackdropImage};
+use crate::backdrop_grid::BackdropGrid;
+use crate::calm::CalmParams;
 use crate::dpi::window_scale_factor;
 use crate::effects::GlassEffects;
 use crate::glass_shader::GlassOutline;
@@ -20,6 +22,7 @@ use crate::monitor::{MonitorTracker, query_window_monitor};
 use crate::power::{PowerPolicy, PowerSource, query_power_source};
 use crate::recovery::{RecoveryBackoff, detect_sleep_resume, is_recoverable_error};
 use crate::renderer::{GlassOptions, GlassRenderer};
+use crate::sensor::{BackdropEvent, MAX_WATCHES, Watch, WatchId};
 use crate::system_prefs::{
     SystemGlassPrefs, effective_look_for_prefs, query_system_glass_prefs, query_window_rgb,
     query_window_text_rgb, solid_backdrop_for_prefs,
@@ -82,6 +85,19 @@ enum EngineCmd {
         hwnd: Hwnd,
         effects: GlassEffects,
     },
+    SetWatch {
+        hwnd: Hwnd,
+        id: WatchId,
+        watch: Option<Watch>,
+    },
+    SetCalm {
+        hwnd: Hwnd,
+        calm: CalmParams,
+    },
+    SetGrid {
+        hwnd: Hwnd,
+        on: bool,
+    },
     Shutdown,
 }
 
@@ -93,6 +109,111 @@ struct SharedSnapshot {
     prefs: SystemGlassPrefs,
     /// Shown on a window that cannot be captured. Set and read by the worker.
     fallback: Option<BackdropImage>,
+    /// The backdrop events the app has not taken yet, oldest first.
+    events: HashMap<Hwnd, VecDeque<BackdropEvent>>,
+    grids: HashMap<Hwnd, BackdropGrid>,
+}
+
+impl SharedSnapshot {
+    /// Adds what was just found behind `hwnd`.
+    fn keep_backdrop(
+        &mut self,
+        hwnd: Hwnd,
+        events: Vec<BackdropEvent>,
+        grid: Option<BackdropGrid>,
+    ) {
+        if !events.is_empty() {
+            let queue = self.events.entry(hwnd).or_default();
+            queue.extend(events);
+            queue.drain(..queue.len().saturating_sub(MAX_EVENTS));
+        }
+        if let Some(grid) = grid {
+            self.grids.insert(hwnd, grid);
+        }
+    }
+}
+
+/// How many backdrop events of a window wait for the app.
+const MAX_EVENTS: usize = 256;
+
+/// What an app wants to know and change behind one window, kept for every renderer it gets.
+#[derive(Default)]
+struct Sense {
+    watches: BTreeMap<WatchId, Watch>,
+    calm: CalmParams,
+    grid: bool,
+    /// The renderer was told that the window is not looked at.
+    paused: bool,
+    /// The calm values last handed to a renderer: it has no getters.
+    #[cfg(test)]
+    sent_calm: Option<CalmParams>,
+    #[cfg(test)]
+    pauses: u32,
+}
+
+impl Sense {
+    /// With the limit of a renderer, so that every renderer gets the same watches.
+    /// `false` for one too many, which no renderer may get.
+    fn keep_watch(&mut self, id: WatchId, watch: Option<Watch>) -> bool {
+        let Some(watch) = watch else {
+            self.watches.remove(&id);
+            return true;
+        };
+        let fits = self.watches.len() < MAX_WATCHES || self.watches.contains_key(&id);
+        if fits {
+            self.watches.insert(id, watch);
+        }
+        fits
+    }
+
+    /// Hands everything wanted to a renderer about to draw; what it has already does
+    /// nothing. Turning a value off reaches it with the command.
+    fn give(&mut self, renderer: &mut GlassRenderer) {
+        self.paused = false;
+        if self.calm.is_on() {
+            #[cfg(test)]
+            {
+                self.sent_calm = Some(self.calm);
+            }
+            renderer.set_calm(self.calm);
+        }
+        if self.grid {
+            renderer.set_grid(true);
+        }
+        for (&id, &watch) in &self.watches {
+            renderer.set_watch(id, Some(watch));
+        }
+    }
+
+    /// Tells the renderer once that its window is not drawn.
+    fn pause(&mut self, renderer: Option<&mut GlassRenderer>) {
+        if !self.paused
+            && !self.watches.is_empty()
+            && let Some(renderer) = renderer
+        {
+            #[cfg(test)]
+            {
+                self.pauses += 1;
+            }
+            renderer.pause_watches();
+            self.paused = true;
+        }
+    }
+
+    /// Moves what the renderer has found behind its window to where the app reads it.
+    fn collect(&self, hwnd: Hwnd, renderer: &mut GlassRenderer, shared: &RwLock<SharedSnapshot>) {
+        let events = if self.watches.is_empty() {
+            Vec::new()
+        } else {
+            renderer.take_backdrop_events()
+        };
+        let grid = self.grid.then(|| renderer.take_grid()).flatten();
+        if (!events.is_empty() || grid.is_some())
+            && let Ok(mut snap) = shared.write()
+        {
+            snap.keep_backdrop(hwnd, events, grid);
+        }
+    }
 }
 
 /// What turns a wished look into the look of a renderer.
@@ -318,6 +439,46 @@ impl GlassEngine {
         let _ = self.tx.send(EngineCmd::SetEffects { hwnd, effects });
     }
 
+    /// Adds, replaces or (with `None`) removes a watch on what lies behind `hwnd`, kept
+    /// until it is detached. A window holds at most 64; one more is ignored.
+    pub fn set_watch(&self, hwnd: Hwnd, id: WatchId, watch: Option<Watch>) {
+        let _ = self.tx.send(EngineCmd::SetWatch { hwnd, id, watch });
+    }
+
+    /// Sets how slowly the glass of `hwnd` follows its backdrop, kept until it is detached.
+    pub fn set_calm(&self, hwnd: Hwnd, calm: CalmParams) {
+        let _ = self.tx.send(EngineCmd::SetCalm { hwnd, calm });
+    }
+
+    /// Turns the brightness grid of what lies behind `hwnd` on or off; off by default,
+    /// kept until it is detached.
+    pub fn set_grid(&self, hwnd: Hwnd, on: bool) {
+        let _ = self.tx.send(EngineCmd::SetGrid { hwnd, on });
+    }
+
+    /// Takes the watch events of `hwnd` since the last call, oldest first; at most the
+    /// newest 256 are kept. No event is handed out twice. A new renderer, as after a new
+    /// attach or a lost device, starts every watch anew: `Still` can then follow `Still`
+    /// without a `Changed` between.
+    #[must_use]
+    pub fn take_backdrop_events(&self, hwnd: Hwnd) -> Vec<BackdropEvent> {
+        self.shared
+            .write()
+            .ok()
+            .and_then(|mut s| s.events.remove(&hwnd))
+            .map(Vec::from)
+            .unwrap_or_default()
+    }
+
+    /// Returns the newest brightness grid of `hwnd` while its grid is on.
+    #[must_use]
+    pub fn backdrop_grid(&self, hwnd: Hwnd) -> Option<BackdropGrid> {
+        self.shared
+            .read()
+            .ok()
+            .and_then(|s| s.grids.get(&hwnd).cloned())
+    }
+
     /// Returns the latest smoothed backdrop reading (luminance, dominant RGB, light/dark UI hint).
     #[must_use]
     pub fn backdrop_reading(&self, hwnd: Hwnd) -> BackdropReading {
@@ -358,6 +519,7 @@ struct ManagedWindow {
     options: GlassOptions,
     liquid: LiquidParams,
     effects: GlassEffects,
+    sense: Sense,
     /// The picture every renderer of this window is built over; `None`: the screen.
     source: Option<Picture>,
     /// The wanted lens of every slot, kept for the renderers still to come.
@@ -620,6 +782,7 @@ fn run_worker(
                     {
                         renderer.trim_vram();
                     }
+                    win.sense.pause(win.renderer.as_mut());
                     win.status = WindowStatus::Paused(vis);
                     metrics.record_skipped();
                 }
@@ -739,6 +902,7 @@ fn run_worker(
             let fps = policy.target_fps(vis, power, animating);
             max_fps = max_fps.max(fps);
             let Some(interval) = policy.frame_interval(vis, power, animating) else {
+                win.sense.pause(win.renderer.as_mut());
                 win.status = WindowStatus::Paused(vis);
                 metrics.record_skipped();
                 continue;
@@ -761,12 +925,15 @@ fn run_worker(
             let starved = None;
             #[cfg(test)]
             let starved = tests::starve(hwnd);
+            win.sense.give(renderer);
             // No wait: a window without a frame must not hold up the others.
             let render_res =
                 starved.map_or_else(|| renderer.render_frame(Some(Duration::ZERO)), Err);
             if render_res.is_ok() {
                 win.waiting_since = None;
             }
+            // Also when nothing was drawn: `Still` needs no new frame.
+            win.sense.collect(hwnd, renderer, &shared);
             match render_res {
                 Ok(true) => {
                     #[cfg(test)]
@@ -929,9 +1096,9 @@ fn handle_cmd(
         }
         EngineCmd::Attach { hwnd, mut options } => {
             // Drop any existing GlassRenderer (and its DirectComposition lower target) first.
-            let (liquid, effects) = windows
+            let (liquid, effects, sense) = windows
                 .remove(&hwnd)
-                .map_or_else(Default::default, |w| (w.liquid, w.effects));
+                .map_or_else(Default::default, |w| (w.liquid, w.effects, w.sense));
             if let Some(look) = *global_look {
                 options.look = look;
             }
@@ -946,6 +1113,7 @@ fn handle_cmd(
                         options,
                         liquid,
                         effects,
+                        sense,
                         source,
                         lenses: [None; MAX_LENSES],
                         tracker: BackdropTracker::default(),
@@ -986,6 +1154,7 @@ fn handle_cmd(
                             options,
                             liquid,
                             effects,
+                            sense,
                             source,
                             lenses: [None; MAX_LENSES],
                             tracker: BackdropTracker::default(),
@@ -1020,6 +1189,7 @@ fn handle_cmd(
                                 options,
                                 liquid,
                                 effects,
+                                sense,
                                 source,
                                 lenses: [None; MAX_LENSES],
                                 tracker: BackdropTracker::default(),
@@ -1051,6 +1221,8 @@ fn handle_cmd(
             if let Ok(mut snap) = shared.write() {
                 snap.statuses.remove(&hwnd);
                 snap.readings.remove(&hwnd);
+                snap.events.remove(&hwnd);
+                snap.grids.remove(&hwnd);
             }
             true
         }
@@ -1143,6 +1315,37 @@ fn handle_cmd(
             }
             true
         }
+        EngineCmd::SetWatch { hwnd, id, watch } => {
+            if let Some(win) = windows.get_mut(&hwnd) {
+                if win.sense.keep_watch(id, watch)
+                    && let Some(renderer) = win.renderer.as_mut()
+                {
+                    renderer.set_watch(id, watch);
+                }
+            }
+            true
+        }
+        EngineCmd::SetCalm { hwnd, calm } => {
+            if let Some(win) = windows.get_mut(&hwnd) {
+                win.sense.calm = calm;
+                if let Some(renderer) = win.renderer.as_mut() {
+                    renderer.set_calm(calm);
+                }
+            }
+            true
+        }
+        EngineCmd::SetGrid { hwnd, on } => {
+            if let Some(win) = windows.get_mut(&hwnd) {
+                win.sense.grid = on;
+                if let Some(renderer) = win.renderer.as_mut() {
+                    renderer.set_grid(on);
+                }
+                if !on && let Ok(mut snap) = shared.write() {
+                    snap.grids.remove(&hwnd);
+                }
+            }
+            true
+        }
         EngineCmd::Shutdown => false,
     }
 }
@@ -1183,6 +1386,8 @@ fn publish_snapshot(
         snap.statuses
             .retain(|k, v| windows.contains_key(k) || *v == WindowStatus::Fallback);
         snap.readings.retain(|k, _| windows.contains_key(k));
+        snap.events.retain(|k, _| windows.contains_key(k));
+        snap.grids.retain(|k, _| windows.contains_key(k));
         for (&hwnd, win) in windows {
             snap.statuses.insert(hwnd, win.status);
             snap.readings.insert(hwnd, win.tracker.reading());
@@ -1241,3 +1446,7 @@ mod selfcheck_retry_attach;
 #[cfg(test)]
 #[path = "tests/selfcheck_still_effects.rs"]
 mod selfcheck_still_effects;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_engine_sense.rs"]
+mod selfcheck_engine_sense;

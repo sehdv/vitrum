@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 const DEFAULT_MIN_CHANGE_PX: u32 = 16;
 const STILL_AFTER_MIN: Duration = Duration::from_millis(16);
 const STILL_AFTER_MAX: Duration = Duration::from_secs(3600);
-const MAX_WATCHES: usize = 64;
+pub(crate) const MAX_WATCHES: usize = 64;
 
 /// The app's name for one watch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
