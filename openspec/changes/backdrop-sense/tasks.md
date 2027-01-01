@@ -11,7 +11,7 @@
 - [x] 2.2 Renderer: calm (units/06-calm-renderer.md)
 - [x] 2.3 Renderer: grid (units/07-grid-renderer.md)
 - [x] 2.4 Engine: watches, calm, grid (units/08-engine-sense.md, units/09-still-pictures.md)
-- [ ] 2.5 README section and a showcase page
+- [x] 2.5 README section and an example (units/10-example.md)
 
 ## 3. Proof
 - [ ] 3.1 Real window over a playing and a stopped video: events, no frames at rest, calm looks smooth
