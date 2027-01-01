@@ -21,16 +21,17 @@ Measured on Windows 11 24H2 (`cargo +stable run --release --example bench_glass`
 - **Border-free, screenshot-safe capture**: `IDisplayGraphicsCaptureSession::SetWindowExclusionList` on Windows 11 24H2+ with automatic RAII `WDA_EXCLUDEFROMCAPTURE` fallback.
 - **Custom single-pass HLSL glass shader**:
   - Circular & continuous-curvature **Squircle** (superellipse) SDF geometry + soft analytical drop shadows.
-  - Physical **Snell's-law rim refraction**, **RGB chromatic dispersion**, **Schlick Fresnel grazing reflection**, and **Beer-Lambert volumetric bevel absorption**.
+  - Physical **Snell's-law rim refraction** that bends outward, pulling the surroundings into the rim, **RGB chromatic dispersion**, **Schlick Fresnel grazing reflection**, and **Beer-Lambert volumetric bevel absorption**.
   - 5-level **Dual-Kawase** blur pyramid with `QualityTier::{Performance, Balanced, Ultra}` resolution scaling + zero-banding interleaved-gradient micro-grain.
   - Directional rim lighting + interactive **cursor specular sheen** + inner edge glow.
-  - Up to **8 spring-animated refractive `Lens` pills** composited in the same single pass.
+  - Ten **textured surfaces** (`GlassPattern`: fluted, reeded, cross-reeded, prismatic, diamond, hammered, pebbled, seeded, rain, antique) on the pane; lenses stay smooth.
+  - Up to **16 spring-animated refractive `Lens` pills** composited in the same single pass.
 - **Windows 11 Native Integration, HDR & Resilience**: `SystemGlassPrefs` (live theme, transparency, high-contrast, animations, DWM accent), per-monitor HDR10 luminance via `IDXGIOutput6` + ACES/Reinhard tone mapping, DWM corner preference (`Win11` rounding) & immersive dark frame helpers, Oklab perceptual interpolation, WCAG 2.1 adaptive foreground text palette, Per-Monitor DPI helpers, `GlassTheme` bundles, and DXGI device-lost recovery.
-- **39 Interactive Liquid Glass UI Components + `GlassScene` & Layout Helpers** (`vitrum::components`, `vitrum::layout_stack`, `vitrum::ShortcutRegistry`):
-  - **Core Controls**: `GlassButton`, `GlassSegmentedTabs`, `GlassSwitch`, `GlassSlider`, `GlassRangeSlider`, `GlassStepper`, `GlassPillInput`, `GlassSearchPill`, `GlassColorSwatch`, `GlassBadge`, `GlassChipGroup`, `GlassProgress`, `GlassGauge`.
-  - **Navigation & Chrome**: `GlassTitleBar`, `GlassDock`, `GlassNavbar`, `GlassSidebar`, `GlassTabStrip`, `GlassStatusBar`, `GlassSheetTabs`, `GlassBreadcrumb`, `GlassCommandBar`, `GlassSplitPane`.
-  - **Overlays & Menus**: `GlassModal`, `GlassDrawer`, `GlassPopover`, `GlassContextBar`, `GlassRadialMenu`, `GlassTooltip`, `GlassToast`, `GlassNotificationStack`, `GlassVolumeHud`.
-  - **Cards, Media & Scene**: `GlassCard`, `GlassMediaCard`, `GlassAvatarRing`, `GlassAccordion`, `GlassCarousel`, `GlassTimeline`, `GlassFab`, `GlassScene`.
+- **64 Interactive Liquid Glass UI Components + `GlassScene` & Layout Helpers** (`vitrum::components`, `vitrum::layout_stack`, `vitrum::ShortcutRegistry`):
+  - **Core Controls**: `GlassButton`, `GlassSegmentedTabs`, `GlassSwitch`, `GlassSlider`, `GlassRangeSlider`, `GlassStepper`, `GlassPillInput`, `GlassSearchPill`, `GlassColorSwatch`, `GlassBadge`, `GlassChipGroup`, `GlassProgress`, `GlassGauge`, `GlassCheckbox`, `GlassRadioGroup`, `GlassSelect`, `GlassTagInput`, `GlassDial`, `GlassRating`, `GlassCompareSlider`, `GlassContrastSlider`.
+  - **Navigation & Chrome**: `GlassTitleBar`, `GlassDock`, `GlassNavbar`, `GlassSidebar`, `GlassTabStrip`, `GlassStatusBar`, `GlassSheetTabs`, `GlassBreadcrumb`, `GlassCommandBar`, `GlassSplitPane`, `GlassFloatingToolbar`, `GlassPagination`, `GlassTreeRow`.
+  - **Overlays & Menus**: `GlassModal`, `GlassDrawer`, `GlassPopover`, `GlassContextBar`, `GlassRadialMenu`, `GlassTooltip`, `GlassToast`, `GlassNotificationStack`, `GlassVolumeHud`, `GlassActionSheet`, `GlassBottomSheet`, `GlassAlertBanner`, `GlassSpotlight`.
+  - **Cards, Media & Scene**: `GlassCard`, `GlassMediaCard`, `GlassAvatarRing`, `GlassAccordion`, `GlassCarousel`, `GlassTimeline`, `GlassFab`, `GlassCalendarPill`, `GlassChatBubble`, `GlassEmptyState`, `GlassKeycap`, `GlassMetricTile`, `GlassMiniPlayer`, `GlassShimmer`, `GlassStatPill`, `GlassStatusPill`, `GlassWaveform`, `GlassScene`.
 
 ## Quick Start
 
@@ -53,18 +54,41 @@ println!("luma={:.2}, contrast={:.1}", reading.luma, palette.contrast_ratio);
 
 ## Presets
 
-| Preset | Frost | Tint | Refraction | Dispersion | Tone |
-| :--- | :---: | :---: | :---: | :---: | :--- |
-| `Liquid` | 0.14 | 0.22 | 0.72 | 0.42 | Dark |
-| `Frosted` | 0.72 | 0.32 | 0.38 | 0.18 | Dark |
-| `Crystal` | 0.04 | 0.08 | 0.85 | 0.55 | Auto |
-| `Obsidian` | 0.55 | 0.62 | 0.30 | 0.12 | Dark |
-| `Acrylic` | 0.82 | 0.44 | 0.12 | 0.04 | Dark |
-| `LightFrost` | 0.68 | 0.34 | 0.42 | 0.22 | Light |
-| `VisionGlass` | 0.26 | 0.24 | 0.78 | 0.48 | Auto |
-| `MidnightSmoke` | 0.48 | 0.72 | 0.28 | 0.14 | Dark |
-| `Aurora` | 0.34 | 0.28 | 0.68 | 0.58 | Dark |
-| `WarmAmber` | 0.62 | 0.34 | 0.36 | 0.20 | Dark |
+| Preset | Frost | Tint | Refraction | Dispersion | Tone | Pattern |
+| :--- | :---: | :---: | :---: | :---: | :--- | :--- |
+| `Liquid` | 0.14 | 0.22 | 0.72 | 0.42 | Dark | Smooth |
+| `Frosted` | 0.72 | 0.32 | 0.38 | 0.18 | Dark | Smooth |
+| `Crystal` | 0.04 | 0.08 | 0.85 | 0.55 | Auto | Smooth |
+| `Obsidian` | 0.55 | 0.62 | 0.30 | 0.12 | Dark | Smooth |
+| `Acrylic` | 0.82 | 0.44 | 0.12 | 0.04 | Dark | Smooth |
+| `LightFrost` | 0.68 | 0.34 | 0.42 | 0.22 | Light | Smooth |
+| `VisionGlass` | 0.26 | 0.24 | 0.78 | 0.48 | Auto | Smooth |
+| `MidnightSmoke` | 0.48 | 0.72 | 0.28 | 0.14 | Dark | Smooth |
+| `Aurora` | 0.34 | 0.28 | 0.68 | 0.58 | Dark | Smooth |
+| `WarmAmber` | 0.62 | 0.34 | 0.36 | 0.20 | Dark | Smooth |
+| `Fluted` | 0.18 | 0.16 | 0.60 | 0.20 | Auto | Fluted |
+| `Reeded` | 0.10 | 0.14 | 0.55 | 0.24 | Auto | Reeded |
+| `CrossReeded` | 0.16 | 0.16 | 0.50 | 0.18 | Auto | CrossReeded |
+| `Prismatic` | 0.04 | 0.10 | 0.70 | 0.60 | Auto | Prismatic |
+| `Diamond` | 0.06 | 0.12 | 0.62 | 0.36 | Auto | Diamond |
+| `Hammered` | 0.14 | 0.18 | 0.55 | 0.20 | Auto | Hammered |
+| `Pebbled` | 0.28 | 0.22 | 0.45 | 0.14 | Auto | Pebbled |
+| `Seeded` | 0.04 | 0.10 | 0.60 | 0.22 | Auto | Seeded |
+| `Rain` | 0.12 | 0.16 | 0.55 | 0.20 | Auto | Rain |
+| `Antique` | 0.03 | 0.10 | 0.50 | 0.16 | Auto | Antique |
+| `Opal` | 0.90 | 0.46 | 0.20 | 0.06 | Light | Smooth |
+| `SeaGlass` | 0.66 | 0.50 | 0.34 | 0.12 | Auto | Smooth |
+| `Cobalt` | 0.10 | 0.58 | 0.66 | 0.34 | Dark | Smooth |
+
+Any look can carry a relief. `scale_px` is the size of one pattern period in physical pixels (`4..=400`), `depth` runs from `0.0` (flat) to `1.0`, and `angle_deg` rotates the pattern. High contrast or disabled transparency forces flat glass when a look goes through `effective_look_for_prefs`.
+
+```rust
+use vitrum::{GlassPattern, GlassPreset, LookParams, SurfaceRelief};
+
+let mut look = LookParams::from_preset(GlassPreset::Crystal);
+look.surface = SurfaceRelief::new(GlassPattern::Fluted, 28.0, 0.7, 45.0);
+engine.set_look(look);
+```
 
 ## Verification & Benchmarks
 

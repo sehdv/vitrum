@@ -17,7 +17,7 @@
 //!
 //! let mut presets = PresetRegistry::with_builtins();
 //! let vision = presets.get("vision_glass").unwrap();
-//! assert_eq!(presets.names().len(), 10);
+//! assert_eq!(presets.names().len(), 23);
 //!
 //! let options = GlassOptions {
 //!     look: vision,
@@ -74,6 +74,7 @@ mod shader;
 mod shape;
 mod snapshot;
 mod spring;
+mod surface;
 mod system_prefs;
 mod theme;
 mod transition;
@@ -122,6 +123,7 @@ pub use renderer::{GlassOptions, GlassRenderer};
 pub use shape::{CornerStyle, DropShadow, GlassShape, ResolvedShape, sdf_rounded_box};
 pub use snapshot::{encode_bgra_as_bmp, save_bgra_as_bmp};
 pub use spring::{Spring1D, SpringRect};
+pub use surface::{GlassPattern, SurfaceRelief};
 pub use system_prefs::{
     SystemGlassPrefs, decode_argb_colorization, effective_look_for_prefs, query_system_glass_prefs,
 };

@@ -10,6 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows_core::{BOOL, HSTRING};
 
 use crate::look::{LookParams, ToneMode};
+use crate::surface::SurfaceRelief;
 
 /// Snapshot of Windows personalization and accessibility settings affecting glass rendering.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -152,6 +153,7 @@ pub fn effective_look_for_prefs(base: LookParams, prefs: SystemGlassPrefs) -> Lo
             grain: 0.0,
             tint_color: base.tint_color,
             tone: resolved_tone,
+            surface: SurfaceRelief::SMOOTH,
         };
     }
     LookParams {
