@@ -64,12 +64,19 @@ impl GlassContextBar {
         match event {
             PointerEvent::Move { x, y } => {
                 let hit = self.hit_action(x, y);
-                self.hovered = hit;
                 if let Some(idx) = hit {
                     let r = self.action_rect(idx);
-                    self.hover_lens
-                        .set_target(r.x, r.y, r.width, r.height, 0.5 * r.height);
+                    let radius = 0.5 * r.width.min(r.height);
+                    if self.hovered.is_none() {
+                        // No highlight to glide from: start on the action.
+                        self.hover_lens =
+                            SpringRect::new(r.x, r.y, r.width, r.height, radius, 30.0);
+                    } else {
+                        self.hover_lens
+                            .set_target(r.x, r.y, r.width, r.height, radius);
+                    }
                 }
+                self.hovered = hit;
                 None
             }
             PointerEvent::Down { x, y } => {
@@ -143,6 +150,30 @@ impl GlassContextBar {
             opacity: op,
             refraction_boost: 1.4,
             rim_boost: 1.5,
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
+        })
+    }
+
+    /// The highlighted action of the open bar, the one Enter would run.
+    #[must_use]
+    pub fn hovered(&self) -> Option<usize> {
+        self.hovered
+    }
+
+    /// Returns the [`LensSpec`] of the highlighted action, once the bar can be seen.
+    #[must_use]
+    pub fn hover_lens(&self) -> Option<LensSpec> {
+        self.hovered?;
+        let bar = self.bar_lens()?;
+        Some(LensSpec {
+            x: self.hover_lens.x.value,
+            y: self.hover_lens.y.value,
+            width: self.hover_lens.width.value.max(1.0),
+            height: self.hover_lens.height.value.max(1.0),
+            corner_radius: self.hover_lens.radius.value,
+            opacity: bar.opacity,
+            refraction_boost: 1.3,
+            rim_boost: 1.4,
             tint_rgba: [0.0, 0.0, 0.0, 0.0],
         })
     }
