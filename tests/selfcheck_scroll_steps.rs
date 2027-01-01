@@ -330,8 +330,8 @@ fn any_sequence_of_steps_counts_from_where_the_glide_ends() {
             for _ in 0..8 {
                 after.step(0.016);
                 alone.step(0.016);
-                for i in 0..2 {
-                    if !room[i] {
+                for (i, room) in room.into_iter().enumerate() {
+                    if !room {
                         assert_eq!(after.offset()[i], alone.offset()[i], "{at}");
                     }
                 }
