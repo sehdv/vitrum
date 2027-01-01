@@ -268,12 +268,25 @@ fn sample_backdrop(win: &mut ManagedWindow, vibrancy_strength: f32) {
     }
 }
 
+/// What a window without glass reads as after a failed attempt.
+fn failed_status(err: &CaptureError) -> WindowStatus {
+    if is_recoverable_error(err) {
+        WindowStatus::Recovering
+    } else {
+        WindowStatus::Fallback
+    }
+}
+
 /// A renderer that has its window's lenses before it draws a first frame.
 fn new_renderer(
     hwnd: Hwnd,
     options: GlassOptions,
     lenses: &[Option<LensSpec>; MAX_LENSES],
 ) -> Result<GlassRenderer, CaptureError> {
+    #[cfg(test)]
+    if let Some(err) = selfcheck_retry_attach::refuse(hwnd) {
+        return Err(err);
+    }
     let mut renderer = GlassRenderer::attach(hwnd, CaptureConfig::default(), options)?;
     for (slot, spec) in lenses.iter().enumerate() {
         renderer.set_lens_snapped(slot, *spec);
@@ -398,12 +411,15 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                     Ok(reattached) => {
                         win.renderer = Some(reattached);
                         win.waiting_since = None;
+                        win.recovery.reset();
+                        win.next_recovery_at = None;
                         win.last_pacing = None;
+                        win.status = WindowStatus::Running;
                     }
-                    Err(_) => {
+                    Err(err) => {
                         let delay = win.recovery.next_delay_capped(Duration::from_secs(3));
                         win.next_recovery_at = Some(Instant::now() + delay);
-                        win.status = WindowStatus::Recovering;
+                        win.status = failed_status(&err);
                         continue;
                     }
                 }
@@ -427,10 +443,10 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                         win.last_pacing = None;
                         win.status = WindowStatus::Running;
                     }
-                    Err(_) => {
+                    Err(err) => {
                         let delay = win.recovery.next_delay_capped(Duration::from_secs(3));
                         win.next_recovery_at = Some(Instant::now() + delay);
-                        win.status = WindowStatus::Recovering;
+                        win.status = failed_status(&err);
                         continue;
                     }
                 }
@@ -614,9 +630,8 @@ fn handle_cmd(
                 }
                 Err(err) => {
                     log::warn!("vitrum attach failed for {hwnd:?}: {err}");
-                    if is_recoverable_error(&err)
-                        && inspect_window_visibility(hwnd)
-                            != crate::visibility::WindowVisibility::Destroyed
+                    if inspect_window_visibility(hwnd)
+                        != crate::visibility::WindowVisibility::Destroyed
                     {
                         let mut recovery = RecoveryBackoff::default();
                         let delay = recovery.next_delay_capped(Duration::from_secs(3));
@@ -631,7 +646,7 @@ fn handle_cmd(
                                 recovery,
                                 next_recovery_at: Some(Instant::now() + delay),
                                 waiting_since: None,
-                                status: WindowStatus::Recovering,
+                                status: failed_status(&err),
                                 last_render: Instant::now() - Duration::from_secs(1),
                                 frame_counter: 0,
                                 sampling: SampleRule::default(),
@@ -797,3 +812,7 @@ mod selfcheck_first_frame;
 #[cfg(test)]
 #[path = "tests/selfcheck_keep_lenses.rs"]
 mod selfcheck_keep_lenses;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_retry_attach.rs"]
+mod selfcheck_retry_attach;

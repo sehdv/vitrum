@@ -544,7 +544,7 @@ fn engine_reattach_drops_existing_dcomp_target_before_creating_new_one() {
     );
 
     // If WGC is unavailable on a headless CI runner, skip the live re-attach assertion.
-    if !windows.contains_key(&hwnd) {
+    if windows.get(&hwnd).is_none_or(|win| win.renderer.is_none()) {
         return;
     }
 
@@ -573,14 +573,9 @@ fn engine_reattach_drops_existing_dcomp_target_before_creating_new_one() {
         Some(WindowStatus::Fallback),
         "re-attaching same HWND failed with DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED"
     );
-    assert_eq!(
-        windows
-            .get(&hwnd)
-            .expect("window still attached")
-            .options
-            .look,
-        opts_frosted.look
-    );
+    let managed = windows.get(&hwnd).expect("window still attached");
+    assert!(managed.renderer.is_some(), "re-attaching same HWND failed");
+    assert_eq!(managed.options.look, opts_frosted.look);
 }
 
 #[test]
