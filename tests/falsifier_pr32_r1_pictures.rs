@@ -320,7 +320,7 @@ fn sleep_and_wake(engine: &GlassEngine, y: i32) {
     engine.attach_image(busy.hwnd(), heavy.clone(), BackdropArea::Window, options);
     let running = || engine.status(busy.hwnd()) == Some(WindowStatus::Running);
     assert!(within(Duration::from_secs(10), running), "the busy window");
-    let mut rounds = 4;
+    let (mut rounds, mut seen) = (4, Vec::new());
     for _ in 0..12 {
         raise();
         for _ in 0..rounds {
@@ -344,10 +344,11 @@ fn sleep_and_wake(engine: &GlassEngine, y: i32) {
             engine.detach(busy.hwnd());
             return;
         }
+        seen.push((rounds, longest));
         let grow = 7.5 / longest.as_secs_f64().max(0.02);
-        rounds = ((f64::from(rounds) * grow).ceil() as i32).clamp(4, 400);
+        rounds = ((f64::from(rounds) * grow).ceil() as i32).clamp(4, 4000);
     }
-    panic!("the worker was never busy for long enough");
+    panic!("the worker was never busy for long enough: {seen:?}");
 }
 
 /// Attaches one window per case, lets the computer "sleep", and compares what is
