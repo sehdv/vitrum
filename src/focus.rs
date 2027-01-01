@@ -170,9 +170,11 @@ impl FocusManager {
             .rev()
             .find(|e| self.allowed(e.id) && e.bounds.hit_test(x, y, e.radius))
             .map(|e| e.id);
+        self.ring_shown = false;
         if hit.is_some() || self.traps.is_empty() {
-            self.ring_shown = false;
             self.set_focus(hit);
+        } else {
+            self.update_ring();
         }
         hit
     }
