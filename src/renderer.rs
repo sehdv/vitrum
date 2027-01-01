@@ -5,10 +5,15 @@ use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device,
+    ID3D11DeviceContext, ID3D11ShaderResourceView, ID3D11Texture2D,
+};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
 
 use crate::blur::BlurPyramid;
+use crate::calm::{CalmParams, CalmPass};
 use crate::d3d::SrvCache;
 use crate::dcomp::DirectCompPresenter;
 use crate::dirty::{DEFAULT_BLUR_HALO_PX, dirty_regions_intersect_window, union_window_dirty_rect};
@@ -232,6 +237,36 @@ struct Echo {
     frames_left: u8,
 }
 
+impl Echo {
+    /// A present of the glass at `window`; `partial` is in window pixels.
+    fn of(window: ScreenRect, partial: Option<ScreenRect>) -> Self {
+        let partial = partial.map(|r| ScreenRect {
+            left: r.left.saturating_add(window.left),
+            top: r.top.saturating_add(window.top),
+            right: r.right.saturating_add(window.left),
+            bottom: r.bottom.saturating_add(window.top),
+        });
+        Self {
+            glass: window,
+            partial,
+            frames_left: ECHO_FRAMES,
+        }
+    }
+
+    /// The presented rectangles, in frame pixels, that the frame just arrived may repeat.
+    fn take(echo: &mut Option<Self>, monitor: ScreenRect, size: (u32, u32)) -> Vec<TextureRegion> {
+        let Some(echo) = echo.as_mut().filter(|echo| echo.frames_left > 0) else {
+            return Vec::new();
+        };
+        echo.frames_left -= 1;
+        [Some(echo.glass), echo.partial]
+            .into_iter()
+            .flatten()
+            .filter_map(|rect| crop_screen_rect_to_texture(rect, monitor, size.0, size.1))
+            .collect()
+    }
+}
+
 /// The window's watches with what is needed to feed them from captured frames,
 /// kept apart like [`LiquidState`].
 #[derive(Default)]
@@ -259,18 +294,7 @@ impl WatchFeed {
         let moved = self.noted != Some(window);
         self.noted = Some(window);
         let areas = frame.and_then(|(dirty, monitor, size)| {
-            let mut presented = Vec::new();
-            if let Some(echo) = self.echo.as_mut().filter(|echo| echo.frames_left > 0) {
-                echo.frames_left -= 1;
-                presented.extend(
-                    [Some(echo.glass), echo.partial]
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|rect| {
-                            crop_screen_rect_to_texture(rect, monitor, size.0, size.1)
-                        }),
-                );
-            }
+            let presented = Echo::take(&mut self.echo, monitor, size);
             changed_in_window(dirty, window, monitor, &presented)
         });
         let changed = match &areas {
@@ -289,17 +313,7 @@ impl WatchFeed {
         if self.state.is_empty() {
             return;
         }
-        let partial = partial.map(|r| ScreenRect {
-            left: r.left.saturating_add(window.left),
-            top: r.top.saturating_add(window.top),
-            right: r.right.saturating_add(window.left),
-            bottom: r.bottom.saturating_add(window.top),
-        });
-        self.echo = Some(Echo {
-            glass: window,
-            partial,
-            frames_left: ECHO_FRAMES,
-        });
+        self.echo = Some(Echo::of(window, partial));
     }
 
     /// The window is no longer looked at: say nothing until the next note, which
@@ -318,6 +332,149 @@ impl WatchFeed {
     }
 }
 
+/// What a calm history shows: window rect, monitor rect, frame size and whether it is blurred.
+type CalmPlace = (ScreenRect, ScreenRect, (u32, u32), bool);
+
+/// The window's calm glass without its GPU parts, kept apart like [`LiquidState`].
+#[derive(Default)]
+struct CalmState {
+    params: CalmParams,
+    place: Option<CalmPlace>,
+    /// Passes and offset of the blur the history last moved towards.
+    blur: (usize, f32),
+    last_run: Option<Instant>,
+    echo: Option<Echo>,
+}
+
+impl CalmState {
+    /// Returns `true` if anything changed.
+    fn set(&mut self, params: CalmParams) -> bool {
+        // By bits, so that a NaN given twice is no change.
+        let bits = |p: CalmParams| (p.seconds.to_bits(), p.hold);
+        if bits(self.params) == bits(params) {
+            return false;
+        }
+        if !params.is_on() {
+            *self = Self::default();
+        }
+        self.params = params;
+        true
+    }
+
+    /// Returns `true` if the history belongs to another place and has to go. A moved window
+    /// counts: the history is as large as the window and would smear along.
+    fn moved(&mut self, place: CalmPlace) -> bool {
+        self.place.replace(place) != Some(place)
+    }
+
+    /// Seconds to move the history by. At rest it equals the backdrop, so the time since
+    /// then must not count towards the next change.
+    fn dt(&mut self, now: Instant, settling: bool) -> f32 {
+        let last = self.last_run.replace(now);
+        last.filter(|_| settling).map_or(0.0, |last| {
+            now.saturating_duration_since(last).as_secs_f32()
+        })
+    }
+
+    /// Whether a new frame changed something behind the window. Our own present does not:
+    /// it would start the following anew for ever.
+    fn changed(
+        &mut self,
+        dirty: Option<&[TextureRegion]>,
+        window: ScreenRect,
+        monitor: ScreenRect,
+        size: (u32, u32),
+    ) -> bool {
+        let presented = Echo::take(&mut self.echo, monitor, size);
+        let halo = DEFAULT_BLUR_HALO_PX as f32;
+        let (width, height) = (window.width() as f32, window.height() as f32);
+        changed_in_window(dirty, window, monitor, &presented).is_none_or(|areas| {
+            areas.iter().any(|a| {
+                a.x < width + halo
+                    && a.x + a.width > -halo
+                    && a.y < height + halo
+                    && a.y + a.height > -halo
+            })
+        })
+    }
+
+    fn presented(&mut self, window: ScreenRect) {
+        if self.params.is_on() {
+            self.echo = Some(Echo::of(window, None));
+        }
+    }
+}
+
+/// The GPU parts of calm glass, made on the first calm draw.
+struct CalmGpu {
+    pass: CalmPass,
+    /// The window's part of the captured frame, for a look without blur.
+    part: Option<((u32, u32), ID3D11Texture2D, ID3D11ShaderResourceView)>,
+    #[cfg(test)]
+    shown: Option<ID3D11ShaderResourceView>,
+}
+
+impl CalmGpu {
+    fn new(device: &ID3D11Device) -> Result<Self, CaptureError> {
+        Ok(Self {
+            pass: CalmPass::new(device)?,
+            part: None,
+            #[cfg(test)]
+            shown: None,
+        })
+    }
+
+    /// Copies `region` of `source` into a texture of its own.
+    fn copy_part(
+        &mut self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        source: &ID3D11Texture2D,
+        region: TextureRegion,
+    ) -> Result<(ID3D11ShaderResourceView, (u32, u32)), CaptureError> {
+        let size = (region.width, region.height);
+        if self.part.as_ref().is_none_or(|(held, ..)| *held != size) {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            // SAFETY: `source` is a live texture.
+            unsafe { source.GetDesc(&mut desc) };
+            (desc.Width, desc.Height) = size;
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE.0 as u32;
+            desc.CPUAccessFlags = 0;
+            desc.MiscFlags = 0;
+            let mut texture = None;
+            // SAFETY: the captured frame's descriptor, resized, as a plain shader resource.
+            unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }
+                .map_err(|e| CaptureError::win("CreateTexture2D(calm part)", e))?;
+            let texture = texture.ok_or(CaptureError::Unsupported("calm part null"))?;
+            let mut view = None;
+            // SAFETY: `texture` has `D3D11_BIND_SHADER_RESOURCE`.
+            unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut view)) }
+                .map_err(|e| CaptureError::win("CreateShaderResourceView(calm part)", e))?;
+            let view = view.ok_or(CaptureError::Unsupported("calm part view null"))?;
+            self.part = Some((size, texture, view));
+        }
+        let (_, texture, view) = self
+            .part
+            .as_ref()
+            .ok_or(CaptureError::Unsupported("calm part missing"))?;
+        let area = D3D11_BOX {
+            left: region.x,
+            top: region.y,
+            front: 0,
+            right: region.x + region.width,
+            bottom: region.y + region.height,
+            back: 1,
+        };
+        // SAFETY: both textures are on this device with one format; `region` lies inside
+        // `source` and has the size of `texture`.
+        unsafe {
+            context.CopySubresourceRegion(texture, 0, 0, 0, 0, source, 0, Some(&area));
+        }
+        Ok((view.clone(), size))
+    }
+}
+
 /// Renders live liquid and frosted glass behind a single Win32 `HWND`.
 pub struct GlassRenderer {
     hwnd: Hwnd,
@@ -332,6 +489,8 @@ pub struct GlassRenderer {
     liquid: LiquidState,
     effects: EffectState,
     watches: WatchFeed,
+    calm: CalmState,
+    calm_gpu: Option<CalmGpu>,
     backdrop_luma: f32,
     cursor_px: Option<[f32; 2]>,
     last_frame: Option<CapturedFrame>,
@@ -374,6 +533,8 @@ impl GlassRenderer {
             liquid: LiquidState::new(),
             effects: EffectState::new(),
             watches: WatchFeed::default(),
+            calm: CalmState::default(),
+            calm_gpu: None,
             backdrop_luma: 0.5,
             cursor_px: None,
             last_frame: None,
@@ -423,6 +584,16 @@ impl GlassRenderer {
     /// Sets the window's effects. Moving ones redraw at their own slow pace.
     pub fn set_effects(&mut self, effects: GlassEffects) {
         if self.effects.set(effects) {
+            self.dirty = true;
+        }
+    }
+
+    /// Lets the glass follow its backdrop slowly, or hold it.
+    pub fn set_calm(&mut self, calm: CalmParams) {
+        if self.calm.set(calm) {
+            if !calm.is_on() {
+                self.calm_gpu = None;
+            }
             self.dirty = true;
         }
     }
@@ -551,6 +722,13 @@ impl GlassRenderer {
         if self.effects.step(dt, self.liquid.is_gone()) {
             self.dirty = true;
         }
+        // Calm follows at the pace of the effects: every tick is due until it has caught up.
+        // shortcut: a long calm time redraws each tick until then (30 s: about 3 minutes), also
+        // when the pass draws nothing; ask the pass whether a draw is due if that costs too much.
+        let settling = self.calm_gpu.as_ref().is_some_and(|c| c.pass.is_settling());
+        if settling {
+            self.dirty = true;
+        }
         let win_rect = query_client_screen_rect(self.hwnd)?;
         let bounds_changed = self.last_window_rect != Some(win_rect);
 
@@ -576,6 +754,17 @@ impl GlassRenderer {
             }),
         );
 
+        let calm_on = self.calm.params.is_on();
+        let changed = calm_on
+            && new_frame.is_some_and(|f| {
+                let size = (f.width(), f.height());
+                self.calm
+                    .changed(f.dirty_regions(), win_rect, f.monitor_rect(), size)
+            });
+        if changed && let Some(calm) = &mut self.calm_gpu {
+            calm.pass.note_new_backdrop();
+        }
+
         if !got_new_frame && !bounds_changed && !self.dirty && !animating {
             return Ok(false);
         }
@@ -585,6 +774,10 @@ impl GlassRenderer {
         };
 
         let static_layout = !bounds_changed && !self.dirty && !animating && self.has_rendered_once;
+        // Without a change behind the window, or while held, a new frame changes nothing.
+        if calm_on && got_new_frame && static_layout && (!changed || self.calm.params.hold) {
+            return Ok(false);
+        }
         if got_new_frame
             && static_layout
             && !dirty_regions_intersect_window(
@@ -597,7 +790,8 @@ impl GlassRenderer {
         {
             return Ok(false);
         }
-        let present_dirty_rect = if got_new_frame && static_layout {
+        // A calm picture changes all over, so it is presented whole.
+        let present_dirty_rect = if got_new_frame && static_layout && !calm_on {
             union_window_dirty_rect(
                 frame.dirty_regions(),
                 win_rect,
@@ -628,11 +822,12 @@ impl GlassRenderer {
         let blur_base = scaled_blur_dimensions(win_w, win_h, self.options.quality);
 
         self.gpu_timer.begin(&context);
+        let mut blur_size = None;
         let blur_srv = if blur_passes == 0 {
             self.blur.clear_last_depth();
             sharp_srv.clone()
         } else {
-            let (srv, _, _) = self.blur.run(
+            let (srv, _, size) = self.blur.run(
                 &device,
                 &context,
                 &sharp_srv,
@@ -642,7 +837,48 @@ impl GlassRenderer {
                 blur_passes,
                 resolved_look.blur_offset,
             )?;
+            blur_size = Some(size);
             srv.clone()
+        };
+
+        // Calm glass reads its history for both pictures. It holds only the window's part,
+        // stretched over the window as the live pictures are, so the shader reads all of it.
+        let (sharp_srv, blur_srv, uv_rect) = if calm_on {
+            let calm = match &mut self.calm_gpu {
+                Some(calm) => calm,
+                none => none.insert(CalmGpu::new(&device)?),
+            };
+            let size = (frame.width(), frame.height());
+            let place = (win_rect, frame.monitor_rect(), size, blur_size.is_some());
+            // Another amount of blur is another picture to follow, also on a still backdrop.
+            let blur = (blur_passes, resolved_look.blur_offset);
+            if std::mem::replace(&mut self.calm.blur, blur) != blur {
+                calm.pass.note_new_backdrop();
+            }
+            if self.calm.moved(place) {
+                calm.pass.reset();
+            }
+            let (current, size) = match blur_size {
+                Some(size) => (blur_srv, size),
+                None => {
+                    let monitor = frame.monitor_rect();
+                    let part = crop_screen_rect_to_texture(win_rect, monitor, size.0, size.1)
+                        .ok_or(CaptureError::EmptyRegion)?;
+                    calm.copy_part(&device, &context, frame.texture(), part)?
+                }
+            };
+            let dt = self.calm.dt(now, settling);
+            let params = self.calm.params;
+            let picture = calm
+                .pass
+                .run(&device, &context, &current, size, params, dt)?;
+            #[cfg(test)]
+            {
+                calm.shown = Some(picture.clone());
+            }
+            (picture.clone(), picture, [0.0, 0.0, 1.0, 1.0])
+        } else {
+            (sharp_srv, blur_srv, uv_rect)
         };
 
         let resolved_shape = self.options.shape.resolve(win_w, win_h);
@@ -680,6 +916,7 @@ impl GlassRenderer {
         let _ = self.gpu_timer.try_poll(&context);
         self.dcomp.present_dirty(present_dirty_rect)?;
         self.watches.presented(win_rect, present_dirty_rect);
+        self.calm.presented(win_rect);
 
         self.last_window_rect = Some(win_rect);
         self.has_rendered_once = true;
@@ -750,6 +987,10 @@ mod selfcheck_effect_state;
 #[cfg(test)]
 #[path = "tests/selfcheck_watch_feed.rs"]
 mod selfcheck_watch_feed;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_calm_renderer.rs"]
+mod selfcheck_calm_renderer;
 
 #[cfg(test)]
 mod tests {

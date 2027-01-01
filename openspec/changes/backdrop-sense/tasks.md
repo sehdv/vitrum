@@ -8,7 +8,7 @@
 
 ## 2. Use
 - [x] 2.1 Renderer notes watches (units/03-watch-renderer.md)
-- [ ] 2.2 Renderer: calm
+- [ ] 2.2 Renderer: calm (units/06-calm-renderer.md)
 - [ ] 2.3 Renderer: grid
 - [ ] 2.4 Engine: watches, calm, grid
 - [ ] 2.5 README section and a showcase page
