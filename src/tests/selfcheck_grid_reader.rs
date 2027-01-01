@@ -104,8 +104,8 @@ fn shrink(
 
 fn assert_solid(pixels: &[u8], bgr: [u8; 3], case: &str) {
     assert_eq!(pixels.len(), 64 * 36 * 4);
-    for (i, p) in pixels.chunks_exact(4).enumerate() {
-        assert_eq!(p, [bgr[0], bgr[1], bgr[2], 255], "{case} px {i}");
+    for (i, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        assert_eq!(*p, [bgr[0], bgr[1], bgr[2], 255], "{case} px {i}");
     }
 }
 
@@ -164,7 +164,7 @@ fn random_crops_of_odd_sizes_match_the_area_mean() {
             let ys: Vec<_> = (0..36)
                 .map(|i| shares(uv[1], uv[3], size.1, 36, i))
                 .collect();
-            for (i, p) in got.chunks_exact(4).enumerate() {
+            for (i, p) in got.as_chunks::<4>().0.iter().enumerate() {
                 let mut want = [0.0f64; 3];
                 for (y, wy) in ys[i / 64].iter().enumerate().filter(|(_, w)| **w > 0.0) {
                     for (x, wx) in xs[i % 64].iter().enumerate().filter(|(_, w)| **w > 0.0) {
@@ -227,7 +227,7 @@ fn the_widest_possible_source_is_read_completely() {
     // Only the last quarter of each 256 px share is white, so every px must be read.
     let srv = bgra(&d3d, size, |x, _| [u8::from(x % 256 >= 192) * 255; 3]);
     let got = shrink(&d3d, &mut reader, &srv, size, FULL);
-    for p in got.chunks_exact(4) {
+    for p in got.as_chunks::<4>().0 {
         assert!(p[0].abs_diff(64) <= 1, "{p:?}");
     }
 }
@@ -260,41 +260,6 @@ fn a_busy_gpu_is_not_waited_for() {
         "SKIP a_busy_gpu_is_not_waited_for: all 20 heavy requests were finished at the first \
          poll, so a very fast or synchronous device proves nothing here"
     );
-}
-
-#[test]
-fn a_cancelled_result_still_on_the_gpu_never_appears() {
-    let (d3d, mut reader) = setup();
-    let red = bgra(&d3d, (64, 36), |_, _| [0, 0, 255]);
-    let blue = bgra(&d3d, (64, 36), |_, _| [255, 0, 0]);
-    for _ in 0..3 {
-        assert!(
-            reader
-                .request(&d3d.context, &red, (64, 36), HEAVY)
-                .expect("reader")
-        );
-        reader.cancel();
-        assert!(
-            reader
-                .try_take_pixels(&d3d.context)
-                .expect("reader")
-                .is_none()
-        );
-        let got = shrink(&d3d, &mut reader, &blue, (64, 36), FULL);
-        assert_solid(&got, [255, 0, 0], "after cancel");
-    }
-    for _ in 0..100 {
-        assert!(
-            reader
-                .request(&d3d.context, &red, (64, 36), FULL)
-                .expect("reader")
-        );
-        reader.cancel();
-        reader.cancel();
-    }
-    assert!(reader.try_take(&d3d.context).expect("reader").is_none());
-    let got = shrink(&d3d, &mut reader, &blue, (64, 36), FULL);
-    assert_solid(&got, [255, 0, 0], "after many cancels");
 }
 
 #[test]

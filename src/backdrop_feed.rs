@@ -145,15 +145,12 @@ pub(crate) struct WatchFeed {
     pub(crate) paused: bool,
 }
 
+/// The changed areas of a new frame, if known, its monitor rect and its size.
+type NewFrame<'a> = (Option<&'a [TextureRegion]>, ScreenRect, (u32, u32));
+
 impl WatchFeed {
-    /// Takes in the window rect and, if a new frame arrived, its changed areas,
-    /// monitor rect and size.
-    pub(crate) fn note(
-        &mut self,
-        now: Instant,
-        window: ScreenRect,
-        frame: Option<(Option<&[TextureRegion]>, ScreenRect, (u32, u32))>,
-    ) {
+    /// Takes in the window rect and a new frame, if one arrived.
+    pub(crate) fn note(&mut self, now: Instant, window: ScreenRect, frame: Option<NewFrame>) {
         self.paused = false;
         if self.state.is_empty() {
             return;

@@ -58,9 +58,13 @@ impl CalmParams {
     }
 
     fn limited_seconds(self) -> f32 {
-        // `max` first: it turns NaN into 0.
-        self.seconds.max(0.0).min(MAX_SECONDS)
+        limited(self.seconds, MAX_SECONDS)
     }
+}
+
+/// From 0 to `most`; NaN counts as 0, which `clamp` would keep.
+fn limited(value: f32, most: f32) -> f32 {
+    if value > 0.0 { value.min(most) } else { 0.0 }
 }
 
 #[repr(C)]
@@ -166,7 +170,7 @@ impl CalmPass {
             self.size = size;
         }
         let seconds = params.limited_seconds();
-        let dt = dt.max(0.0).min(MAX_DT);
+        let dt = limited(dt, MAX_DT);
 
         let alpha = if !self.filled {
             Some(1.0)

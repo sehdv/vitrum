@@ -652,7 +652,7 @@ fn texture(d3d: &D3dContext, format: DXGI_FORMAT) -> ID3D11Texture2D {
                     .flat_map(|v| v.to_le_bytes())
                     .collect(),
                 DXGI_FORMAT_R10G10B10A2_UNORM => {
-                    (u32::from(r) * 1023 | (u32::from(b) * 1023) << 20 | 3 << 30)
+                    ((u32::from(r) * 1023) | ((u32::from(b) * 1023) << 20) | (3 << 30))
                         .to_le_bytes()
                         .to_vec()
                 }

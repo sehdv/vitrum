@@ -470,7 +470,7 @@ fn irregular_frame_times_stay_on_the_exponential() {
                     &b
                 };
                 let got = rig.step(target, calm(seconds), dt);
-                let spent = f64::from(dt.max(0.0).min(1.0));
+                let spent = f64::from(if dt > 0.0 { dt.min(1.0) } else { 0.0 });
                 let alpha = 1.0 - (-spent / f64::from(seconds)).exp();
                 for (now, &to) in ideal.iter_mut().zip(&target.wide) {
                     *now += (f64::from(to) - *now) * alpha;
@@ -537,13 +537,29 @@ fn every_value_rests_exactly_and_a_one_step_change_is_followed() {
 }
 
 #[test]
+fn odd_times_are_limited_and_nan_counts_as_none() {
+    for (value, want) in [
+        (f32::NAN, 0.0),
+        (f32::NEG_INFINITY, 0.0),
+        (-1.0, 0.0),
+        (-0.0, 0.0),
+        (0.25, 0.25),
+        (2.0, 2.0),
+        (2.5, 2.0),
+        (f32::INFINITY, 2.0),
+    ] {
+        assert_eq!(super::limited(value, 2.0), want, "{value}");
+    }
+}
+
+#[test]
 fn a_size_the_device_refuses_is_an_error_and_the_pass_recovers() {
     let mut rig = rig();
     let old = rig.flat(10);
     let new = rig.flat(200);
     rig.run(&old, calm(2.0), 0.0);
     rig.pass.note_new_backdrop();
-    for size in [(20_000, 1), (1, 20_000), (u32::MAX, u32::MAX)] {
+    for size in [(1 << 20, 1), (1, 1 << 20), (u32::MAX, u32::MAX)] {
         let result = rig.pass.run(
             &rig.gpu.device,
             &rig.gpu.context,

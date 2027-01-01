@@ -181,12 +181,6 @@ impl GridReader {
             .map(Some)
     }
 
-    /// Forgets the request under way; its result is never returned.
-    pub(crate) fn cancel(&mut self) {
-        // The next copy into `staging` is ordered after this one and replaces it.
-        self.pending = false;
-    }
-
     fn try_take_pixels(
         &mut self,
         context: &ID3D11DeviceContext,
@@ -344,7 +338,7 @@ mod tests {
     }
 
     fn solid(pixels: &[u8], bgr: [u8; 3]) -> bool {
-        pixels.chunks_exact(4).all(|p| p[..3] == bgr)
+        pixels.as_chunks::<4>().0.iter().all(|p| p[..3] == bgr)
     }
 
     /// The area mean computed on the CPU, with out-of-range px repeating the edge.
@@ -393,7 +387,7 @@ mod tests {
                 "round {round}: request {requested:?}, result {:?}",
                 start.elapsed()
             );
-            for (i, p) in pixels.chunks_exact(4).enumerate() {
+            for (i, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
                 assert!(
                     p[..3].iter().all(|&c| c.abs_diff(127) <= 3),
                     "px {i}: {p:?}"
@@ -433,7 +427,7 @@ mod tests {
                     assert!(reader.request(&d3d.context, &srv, size, uv).unwrap());
                     let got = wait(&d3d, &mut reader);
                     let want = cpu_mean(&pixels, size, uv);
-                    for (i, (g, w)) in got.chunks_exact(4).zip(&want).enumerate() {
+                    for (i, (g, w)) in got.as_chunks::<4>().0.iter().zip(&want).enumerate() {
                         for c in 0..3 {
                             assert!(
                                 (f64::from(g[c]) - w[c]).abs() <= 2.0,
@@ -468,21 +462,16 @@ mod tests {
     }
 
     #[test]
-    fn one_request_at_a_time_and_cancel_drops_it() {
+    fn one_request_at_a_time() {
         let (d3d, mut reader) = setup();
         let size = (640, 360);
         let (red, _) = source(&d3d, size, |_, _| RED);
         let (blue, _) = source(&d3d, size, |_, _| BLUE);
         assert!(reader.try_take(&d3d.context).unwrap().is_none());
-        reader.cancel();
         for _ in 0..20 {
             assert!(reader.request(&d3d.context, &red, size, FULL).unwrap());
             assert!(!reader.request(&d3d.context, &blue, size, FULL).unwrap());
             assert!(solid(&wait(&d3d, &mut reader), RED));
-            assert!(reader.try_take(&d3d.context).unwrap().is_none());
-
-            assert!(reader.request(&d3d.context, &red, size, FULL).unwrap());
-            reader.cancel();
             assert!(reader.try_take(&d3d.context).unwrap().is_none());
             assert!(reader.request(&d3d.context, &blue, size, FULL).unwrap());
             assert!(solid(&wait(&d3d, &mut reader), BLUE));
