@@ -91,7 +91,7 @@ jobs:
           - suite: shaders-and-gpu
             cmd: >-
               cargo test --lib d3d:: &&
-              cargo test --lib shader:: &&
+              cargo test --lib -- shader:: --skip glass_shader:: &&
               cargo test --lib blur:: &&
               cargo test --lib glass_shader:: &&
               cargo test --lib optics:: &&
@@ -136,7 +136,9 @@ jobs:
           - suite: capi
             cmd: cargo test -p vitrum-capi
           - suite: integration-and-docs
-            cmd: cargo test --tests && cargo test --doc && cargo test --features raw-window-handle --test selfcheck_raw_window_handle
+            cmd: cargo test --test '*' && cargo test --doc && cargo test --features raw-window-handle --test selfcheck_raw_window_handle
+          - suite: library
+            cmd: cargo test --lib
     steps:
       - uses: actions/checkout@v4
 
