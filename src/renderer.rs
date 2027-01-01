@@ -138,6 +138,8 @@ struct EffectState {
     written: GpuEffects,
     /// A solid pane shows no effects; their clock runs on.
     solid: bool,
+    /// The pane shows no grain, so moving it changes nothing.
+    grainless: bool,
 }
 
 impl EffectState {
@@ -148,6 +150,7 @@ impl EffectState {
             // A new pipeline's buffer holds the default.
             written: GpuEffects::default(),
             solid: false,
+            grainless: false,
         }
     }
 
@@ -162,7 +165,9 @@ impl EffectState {
     /// Returns `true` if a new picture is due. A glass that is `gone` keeps time
     /// without one.
     fn step(&mut self, dt_secs: f32, gone: bool) -> bool {
-        self.clock.step(self.effects, dt_secs) && !gone && !self.solid
+        let mut effects = self.effects;
+        effects.grain_motion &= !self.grainless;
+        self.clock.step(effects, dt_secs) && !gone && !self.solid
     }
 
     /// The values to write before the next draw, if the buffer holds others.
@@ -560,6 +565,16 @@ impl GlassRenderer {
         }
     }
 
+    /// The time the effects have reached.
+    pub(crate) fn effect_clock(&self) -> EffectClock {
+        self.effects.clock
+    }
+
+    /// Takes over the time from the renderer before this one.
+    pub(crate) fn set_effect_clock(&mut self, clock: EffectClock) {
+        self.effects.clock = clock;
+    }
+
     /// Shows a flat colour (`0.0..=1.0`) in place of the screen, or the screen
     /// again with `None`.
     pub fn set_solid_backdrop(&mut self, rgb: Option<[f32; 3]>) {
@@ -717,6 +732,9 @@ impl GlassRenderer {
         if self.liquid.step(dt) {
             self.dirty = true;
         }
+        let grain = self.options.look.resolve(self.backdrop_luma).grain;
+        // The shader's own test for drawing grain.
+        self.effects.grainless = grain * self.liquid.presence.value.clamp(0.0, 1.0) <= 0.001;
         if self.effects.step(dt, self.liquid.is_gone()) {
             self.dirty = true;
         }
@@ -1052,6 +1070,10 @@ mod selfcheck_solid_fill;
 #[cfg(test)]
 #[path = "tests/selfcheck_effects_solid.rs"]
 mod selfcheck_effects_solid;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_grain_due.rs"]
+mod selfcheck_grain_due;
 
 #[cfg(test)]
 mod tests {

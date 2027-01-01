@@ -152,9 +152,9 @@ impl GlassScrollArea {
         let mut moved = false;
         for (scroll, delta) in self.scroll.iter_mut().zip(delta) {
             let room = if delta > 0.0 {
-                scroll.offset() < scroll.max_offset()
+                scroll.target() < scroll.max_offset()
             } else {
-                delta < 0.0 && scroll.offset() > 0.0
+                delta < 0.0 && scroll.target() > 0.0
             };
             if delta.is_finite() && room && !scroll.is_dragging() {
                 scroll.wheel(delta);

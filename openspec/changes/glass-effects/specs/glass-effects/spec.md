@@ -23,7 +23,7 @@ A window with `caustics` above 0 SHALL show a net of bright lines without changi
 Effects SHALL move only when `speed` is above 0, and SHALL loop without a jump.
 
 #### Scenario: Still effects
-- **WHEN** `speed` is 0 and nothing behind the window changes
+- **WHEN** `speed` is 0, no grain moves and nothing behind the window changes
 - **THEN** no frame is drawn
 
 #### Scenario: Bad values

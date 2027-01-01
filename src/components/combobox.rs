@@ -31,6 +31,8 @@ pub struct GlassCombobox {
     first: usize,
     value: Option<usize>,
     highlight: Option<SpringRect>,
+    /// Point of the last move or press since the pointer entered.
+    pointer: Option<[f32; 2]>,
 }
 
 impl GlassCombobox {
@@ -53,6 +55,7 @@ impl GlassCombobox {
             first: 0,
             value: None,
             highlight: None,
+            pointer: None,
         };
         combobox.set_options(options);
         combobox
@@ -168,19 +171,27 @@ impl GlassCombobox {
     }
 
     /// A press on the field opens the list, on a row chooses it and elsewhere
-    /// closes. Moving over a row highlights it. Returns as [`Self::on_key`] does.
+    /// closes. Moving to another point over a row highlights it. Returns as
+    /// [`Self::on_key`] does.
     pub fn on_pointer(&mut self, event: PointerEvent) -> Option<usize> {
-        let (PointerEvent::Down { x, y } | PointerEvent::Move { x, y }) = event else {
-            return None;
+        let (x, y) = match event {
+            PointerEvent::Down { x, y } | PointerEvent::Move { x, y } => (x, y),
+            PointerEvent::Leave => {
+                self.pointer = None;
+                return None;
+            }
+            PointerEvent::Up { .. } => return None,
         };
         if !x.is_finite() || !y.is_finite() {
             return None;
         }
+        let moved = self.pointer.replace([x, y]) != Some([x, y]);
         let row = self
             .visible_rows()
             .find(|&i| self.row_bounds(i).hit_test(x, y, 0.0));
         if matches!(event, PointerEvent::Move { .. }) {
-            if row.is_some() {
+            // Windows repeats moves, which must not undo what keys did.
+            if moved && row.is_some() {
                 self.set_highlight(row);
             }
         } else if let Some(row) = row {

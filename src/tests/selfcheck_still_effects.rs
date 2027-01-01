@@ -176,7 +176,14 @@ fn attach_picture(w: &mut Worker, hwnd: Hwnd) {
     w.send(EngineCmd::AttachImage {
         hwnd,
         picture: (BackdropImage::solid([40, 90, 160]), BackdropArea::Window),
-        options: GlassOptions::default(),
+        // A look with grain: moving grain is only drawn where it shows.
+        options: GlassOptions {
+            look: crate::LookParams {
+                grain: 0.04,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
     });
 }
 
