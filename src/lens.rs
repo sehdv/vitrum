@@ -185,6 +185,38 @@ impl LensBank {
         animating
     }
 
+    /// Jumps every movement to its end and drops the lenses that were fading out.
+    /// Returns `true` if anything shown changed.
+    pub(crate) fn finish(&mut self) -> bool {
+        // Not the tint: it cannot change here, and a NaN in it never equals itself.
+        let shown = |bank: &Self| {
+            let lenses = bank.pack_gpu().0.map(|l| (l.rect, l.params));
+            let slots = bank.packed().fold(0u16, |m, (slot, _)| m | 1 << slot);
+            (lenses, slots)
+        };
+        let before = shown(self);
+        for slot in &mut self.slots {
+            if let Some(lens) = slot {
+                if lens.opacity.target <= 0.002 {
+                    *slot = None;
+                    continue;
+                }
+                let r = &mut lens.rect;
+                for s in [
+                    &mut r.x,
+                    &mut r.y,
+                    &mut r.width,
+                    &mut r.height,
+                    &mut r.radius,
+                    &mut lens.opacity,
+                ] {
+                    s.snap(s.target);
+                }
+            }
+        }
+        shown(self) != before
+    }
+
     /// Returns `true` if any lens slot is currently animating.
     #[must_use]
     pub fn is_animating(&self) -> bool {
@@ -194,20 +226,38 @@ impl LensBank {
             .any(|l| !l.rect.is_settled() || !l.opacity.is_settled())
     }
 
+    /// Visible lenses with their slot numbers, in the order `pack_gpu` writes them.
+    fn packed(&self) -> impl Iterator<Item = (usize, &LensSlot)> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, lens)| Some((slot, lens.as_ref()?)))
+            .filter(|(_, lens)| {
+                let op = lens.opacity.value.clamp(0.0, 1.0);
+                let w = lens.rect.width.value.max(0.0);
+                let h = lens.rect.height.value.max(0.0);
+                !(op <= 0.002 || w < 1.0 || h < 1.0)
+            })
+    }
+
+    /// Turns a mask of slots into a mask of positions in the `pack_gpu` array.
+    #[must_use]
+    pub fn packed_mask(&self, slots: u16) -> u32 {
+        self.packed()
+            .enumerate()
+            .filter(|(_, (slot, _))| slots & (1 << slot) != 0)
+            .fold(0, |mask, (i, _)| mask | 1 << i)
+    }
+
     /// Packs all visible lenses into a fixed-size GPU array and returns `(array, active_count)`.
     #[must_use]
     pub fn pack_gpu(&self) -> ([GpuLens; MAX_LENSES], u32) {
         let mut out = [GpuLens::default(); MAX_LENSES];
         let mut count = 0usize;
-        for lens in self.slots.iter().flatten() {
+        for (_, lens) in self.packed() {
             let op = lens.opacity.value.clamp(0.0, 1.0);
-            let w = lens.rect.width.value.max(0.0);
-            let h = lens.rect.height.value.max(0.0);
-            if op <= 0.002 || w < 1.0 || h < 1.0 {
-                continue;
-            }
-            let half_w = 0.5 * w;
-            let half_h = 0.5 * h;
+            let half_w = 0.5 * lens.rect.width.value;
+            let half_h = 0.5 * lens.rect.height.value;
             let radius = lens.rect.radius.value.clamp(0.0, half_w.min(half_h));
             out[count] = GpuLens {
                 rect: [
@@ -242,6 +292,10 @@ fn clamp_boost(v: f32) -> f32 {
         1.0
     }
 }
+
+#[cfg(test)]
+#[path = "tests/selfcheck_lens_finish.rs"]
+mod selfcheck_lens_finish;
 
 #[cfg(test)]
 mod tests {

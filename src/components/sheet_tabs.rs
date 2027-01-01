@@ -1,6 +1,7 @@
 //! Vertical liquid-glass settings rail with a spring-sliding active selection pill.
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -58,6 +59,26 @@ impl GlassSheetTabs {
         None
     }
 
+    /// Moves the selection: Down/Right to the next row and Up/Left to the
+    /// previous one (both wrap), Home/End to the first and last. Returns the
+    /// new index, or `None` when the selection does not change.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<usize> {
+        let last = self.count - 1;
+        let index = match key {
+            KeyCode::Down | KeyCode::Right if self.active == last => 0,
+            KeyCode::Down | KeyCode::Right => self.active + 1,
+            KeyCode::Up | KeyCode::Left => self.active.checked_sub(1).unwrap_or(last),
+            KeyCode::Home => 0,
+            KeyCode::End => last,
+            _ => return None,
+        };
+        if index == self.active {
+            return None;
+        }
+        self.select(index);
+        Some(index)
+    }
+
     /// Advances the sliding selection pill spring by `dt_secs`. Returns `true` while sliding.
     pub fn step(&mut self, dt_secs: f32) -> bool {
         self.pill_y.step(dt_secs)
@@ -67,6 +88,12 @@ impl GlassSheetTabs {
     #[must_use]
     pub fn active(&self) -> usize {
         self.active
+    }
+
+    /// Returns the number of rows, at least 1.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.count
     }
 
     /// Emits the GPU [`LensSpec`] for the sliding active row capsule.

@@ -242,7 +242,11 @@ fn a_read_without_a_renderer_leaves_the_frame_unread() {
     for strength in [0.0, 1.0] {
         let mut win = window_without_renderer(2);
         win.sampling.drawn(win.frame_counter);
-        sample_backdrop(&mut win, strength);
+        let looks = Looks {
+            vibrancy: strength,
+            ..tests::settings()
+        };
+        sample_backdrop(&mut win, &looks);
         assert_eq!(win.tracker.reading(), BackdropReading::default());
         assert!(
             win.sampling.idle(QUIET_GAP),

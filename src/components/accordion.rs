@@ -1,6 +1,7 @@
 //! Stacked expandable liquid-glass accordion sections with spring height transitions.
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::spring::Spring1D;
 
 /// Single section inside a [`GlassAccordion`].
@@ -21,6 +22,7 @@ pub struct GlassAccordion {
     gap: f32,
     allow_multiple: bool,
     sections: Vec<AccordionSection>,
+    highlighted: usize,
 }
 
 impl GlassAccordion {
@@ -50,6 +52,7 @@ impl GlassAccordion {
             gap: finite_or(gap, 8.0).max(0.0),
             allow_multiple,
             sections,
+            highlighted: 0,
         }
     }
 
@@ -67,11 +70,18 @@ impl GlassAccordion {
                 }
             }
         }
+        self.highlighted = index;
         self.sections[index].expanded = next;
         self.sections[index]
             .open_amount
             .set_target(if next { 1.0 } else { 0.0 });
         Some(next)
+    }
+
+    /// Whether section `index` is expanded, not how far it has animated; `None` past the end.
+    #[must_use]
+    pub fn is_expanded(&self, index: usize) -> Option<bool> {
+        self.sections.get(index).map(|sec| sec.expanded)
     }
 
     /// Handles clicks on section headers, returning `Some(toggled_index)` if a header was clicked.
@@ -85,6 +95,28 @@ impl GlassAccordion {
                 self.toggle(i);
                 return Some(i);
             }
+        }
+        None
+    }
+
+    /// The row Space and Enter toggle: the one last toggled or moved to, else the first.
+    #[must_use]
+    pub fn highlighted(&self) -> usize {
+        self.highlighted
+    }
+
+    /// Up, Down, Home and End move the highlight; Space and Enter toggle it and
+    /// return `Some(toggled_index)` like [`Self::on_pointer`].
+    pub fn on_key(&mut self, key: KeyCode) -> Option<usize> {
+        let last = self.sections.len().checked_sub(1)?;
+        let row = self.highlighted;
+        match key {
+            KeyCode::Up => self.highlighted = row.checked_sub(1).unwrap_or(last),
+            KeyCode::Down => self.highlighted = if row < last { row + 1 } else { 0 },
+            KeyCode::Home => self.highlighted = 0,
+            KeyCode::End => self.highlighted = last,
+            KeyCode::Space | KeyCode::Enter => return self.toggle(row).map(|_| row),
+            _ => {}
         }
         None
     }

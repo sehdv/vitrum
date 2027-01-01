@@ -1,6 +1,7 @@
 //! Liquid glass collapsible tree row for file trees and workspace outlines.
 
 use crate::components::UiRect;
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -32,6 +33,19 @@ impl GlassTreeRow {
         self.expanded = !self.expanded;
         self.expand_spring
             .set_target(if self.expanded { 1.0 } else { 0.0 });
+    }
+
+    /// Right expands, Left collapses, Enter and Space toggle. Returns the new expanded
+    /// state if it changed. The row knows nothing of children, so skip leaf rows.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<bool> {
+        match key {
+            KeyCode::Right if !self.expanded => {}
+            KeyCode::Left if self.expanded => {}
+            KeyCode::Enter | KeyCode::Space => {}
+            _ => return None,
+        }
+        self.toggle_expanded();
+        Some(self.expanded)
     }
 
     /// Sets selection state.

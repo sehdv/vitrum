@@ -7,6 +7,9 @@ pub(super) fn window_without_renderer(frame_counter: u64) -> ManagedWindow {
     ManagedWindow {
         renderer: None,
         options: GlassOptions::default(),
+        liquid: LiquidParams::default(),
+        effects: GlassEffects::default(),
+        source: None,
         lenses: [None; MAX_LENSES],
         tracker: BackdropTracker::default(),
         monitor: MonitorTracker::default(),
@@ -19,5 +22,6 @@ pub(super) fn window_without_renderer(frame_counter: u64) -> ManagedWindow {
         sampling: SampleRule::default(),
         last_pacing: None,
         was_rendered: true,
+        sent: Vec::new(),
     }
 }

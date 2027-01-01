@@ -1,0 +1,3 @@
+time	what	why	evidence	result
+2026-12-30	Calm hands its picture to both shader inputs	clear glass reads the sharp picture, which would still flicker	shade_refract in src/hlsl_sources.rs	calm glass is always slightly frosted
+2026-12-30	No data hidden in the surface	nobody has shown that a user can see it through glass	ideas review	left out until a test shows it

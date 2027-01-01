@@ -18,51 +18,38 @@ impl Default for PresetRegistry {
 }
 
 impl PresetRegistry {
-    /// Creates a registry pre-populated with all 6 built-in [`GlassPreset`] themes.
+    /// Creates a registry pre-populated with all 23 built-in [`GlassPreset`] themes.
     #[must_use]
     pub fn with_builtins() -> Self {
-        let mut presets = BTreeMap::new();
-        presets.insert(
-            "liquid".into(),
-            LookParams::from_preset(GlassPreset::Liquid),
-        );
-        presets.insert(
-            "frosted".into(),
-            LookParams::from_preset(GlassPreset::Frosted),
-        );
-        presets.insert(
-            "crystal".into(),
-            LookParams::from_preset(GlassPreset::Crystal),
-        );
-        presets.insert(
-            "obsidian".into(),
-            LookParams::from_preset(GlassPreset::Obsidian),
-        );
-        presets.insert(
-            "acrylic".into(),
-            LookParams::from_preset(GlassPreset::Acrylic),
-        );
-        presets.insert(
-            "light_frost".into(),
-            LookParams::from_preset(GlassPreset::LightFrost),
-        );
-        presets.insert(
-            "vision_glass".into(),
-            LookParams::from_preset(GlassPreset::VisionGlass),
-        );
-        presets.insert(
-            "midnight_smoke".into(),
-            LookParams::from_preset(GlassPreset::MidnightSmoke),
-        );
-        presets.insert(
-            "aurora".into(),
-            LookParams::from_preset(GlassPreset::Aurora),
-        );
-        presets.insert(
-            "warm_amber".into(),
-            LookParams::from_preset(GlassPreset::WarmAmber),
-        );
-        Self { presets }
+        let presets = [
+            ("liquid", GlassPreset::Liquid),
+            ("frosted", GlassPreset::Frosted),
+            ("crystal", GlassPreset::Crystal),
+            ("obsidian", GlassPreset::Obsidian),
+            ("acrylic", GlassPreset::Acrylic),
+            ("light_frost", GlassPreset::LightFrost),
+            ("vision_glass", GlassPreset::VisionGlass),
+            ("midnight_smoke", GlassPreset::MidnightSmoke),
+            ("aurora", GlassPreset::Aurora),
+            ("warm_amber", GlassPreset::WarmAmber),
+            ("fluted", GlassPreset::Fluted),
+            ("reeded", GlassPreset::Reeded),
+            ("cross_reeded", GlassPreset::CrossReeded),
+            ("prismatic", GlassPreset::Prismatic),
+            ("diamond", GlassPreset::Diamond),
+            ("hammered", GlassPreset::Hammered),
+            ("pebbled", GlassPreset::Pebbled),
+            ("seeded", GlassPreset::Seeded),
+            ("rain", GlassPreset::Rain),
+            ("antique", GlassPreset::Antique),
+            ("opal", GlassPreset::Opal),
+            ("sea_glass", GlassPreset::SeaGlass),
+            ("cobalt", GlassPreset::Cobalt),
+        ]
+        .map(|(name, preset)| (name.to_owned(), LookParams::from_preset(preset)));
+        Self {
+            presets: BTreeMap::from(presets),
+        }
     }
 
     /// Registers or replaces a named preset (case-insensitive key normalization).
@@ -98,7 +85,7 @@ mod tests {
     #[test]
     fn preset_registry_loads_builtins_and_custom_config_presets() {
         let mut reg = PresetRegistry::with_builtins();
-        assert_eq!(reg.names().len(), 10);
+        assert_eq!(reg.names().len(), 23);
         assert_eq!(
             reg.get("LIQUID"),
             Some(LookParams::from_preset(GlassPreset::Liquid))

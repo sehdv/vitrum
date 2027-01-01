@@ -1,13 +1,16 @@
 //! Milestone 3 live verification:
 //! Renders Vitrum's custom HLSL liquid & frosted glass shader with squircle corners,
 //! soft drop shadow, and a spring-animated floating refractive lens over a vibrant backdrop.
+//!
+//! Hold one preset on screen (seconds default to 5, bounded to 1..=60):
+//! `cargo run --example m3_glass_showcase -- fluted 10`
 
 use std::ffi::c_void;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use vitrum::{
     CaptureConfig, CornerStyle, DropShadow, GlassOptions, GlassPreset, GlassRenderer, GlassShape,
-    Hwnd, LensSpec, LookParams, QualityTier,
+    Hwnd, LensSpec, LookParams, PresetRegistry, QualityTier,
 };
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -106,8 +109,35 @@ fn pump_messages() {
     }
 }
 
+/// Reads `[preset] [seconds]`: `None` without arguments, else the look and how long to hold it.
+fn parse_args(args: &[String]) -> Result<Option<(LookParams, Duration)>, String> {
+    let Some(name) = args.first() else {
+        return Ok(None);
+    };
+    let registry = PresetRegistry::with_builtins();
+    let Some(look) = registry.get(name) else {
+        let names = registry.names().join(", ");
+        return Err(format!("unknown preset '{name}', valid names: {names}"));
+    };
+    let secs = match args.get(1) {
+        Some(text) => text
+            .parse::<u64>()
+            .map_err(|_| format!("seconds must be a whole number, got '{text}'"))?,
+        None => 5,
+    };
+    Ok(Some((look, Duration::from_secs(secs.clamp(1, 60)))))
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let held = match parse_args(&args) {
+        Ok(held) => held,
+        Err(message) => {
+            eprintln!("{message}");
+            std::process::exit(2);
+        }
+    };
     // SAFETY: Set DPI awareness before window creation.
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     // SAFETY: Retrieve current module handle.
@@ -191,7 +221,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let hwnd = Hwnd::new(glass_win.0.0 as isize).expect("valid glass HWND");
     let options = GlassOptions {
-        look: LookParams::from_preset(GlassPreset::Liquid),
+        look: held.map_or_else(
+            || LookParams::from_preset(GlassPreset::Liquid),
+            |(look, _)| look,
+        ),
         shape: GlassShape::RoundedRect {
             x: 24.0,
             y: 24.0,
@@ -214,13 +247,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     renderer.set_cursor(Some([240.0, 140.0]));
 
     let mut presented = 0u32;
-    for i in 0..12 {
+    let started = Instant::now();
+    let mut i = 0u32;
+    while held.map_or(i < 12, |(_, hold)| started.elapsed() < hold) {
         if i == 4 {
-            renderer.set_preset(GlassPreset::Frosted);
+            if held.is_none() {
+                renderer.set_preset(GlassPreset::Frosted);
+            }
             renderer.set_lens(0, Some(LensSpec::capsule(260.0, 48.0, 140.0, 42.0)));
-        } else if i == 8 {
+        } else if i == 8 && held.is_none() {
             renderer.set_preset(GlassPreset::LightFrost);
         }
+        i = i.saturating_add(1);
         if renderer.render_frame(Some(Duration::from_secs(2)))? {
             presented += 1;
         }
@@ -228,9 +266,52 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::thread::sleep(Duration::from_millis(16));
     }
 
+    let looks = if held.is_some() {
+        args[0].as_str()
+    } else {
+        "liquid/frosted/light-frost"
+    };
     println!(
-        "M3 PASS: rendered {presented} liquid/frosted/light-frost glass frames with animated lens (mode={:?}).",
+        "M3 PASS: rendered {presented} {looks} glass frames with animated lens (mode={:?}).",
         renderer.mode()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments_select_the_preset_and_bound_the_hold() {
+        let parse = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            parse_args(&args)
+        };
+        assert_eq!(parse(&[]), Ok(None));
+
+        let fluted = LookParams::from_preset(GlassPreset::Fluted);
+        for (args, secs) in [
+            (&["fluted"][..], 5),
+            (&["FLUTED", "0"], 1),
+            (&["fluted", "1"], 1),
+            (&["fluted", "60"], 60),
+            (&["fluted", "61"], 60),
+            (&["fluted", "18446744073709551615"], 60),
+        ] {
+            let held = Some((fluted, Duration::from_secs(secs)));
+            assert_eq!(parse(args), Ok(held), "{args:?}");
+        }
+
+        for args in [
+            &["nope"][..],
+            &[""],
+            &["fluted", "-1"],
+            &["fluted", "2.5"],
+            &["fluted", "abc"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+        assert!(parse(&["nope"]).is_err_and(|m| m.contains("cross_reeded")));
+    }
 }
