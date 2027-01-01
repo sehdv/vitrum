@@ -42,6 +42,13 @@ impl GlassSpinner {
         }
     }
 
+    /// Whether [`Self::set_active`] last asked for the spinner to show, also
+    /// while it still fades.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
     /// Advances the drops and the fade by `dt_secs`. Returns `true` while the
     /// spinner is active or still fading out.
     pub fn step(&mut self, dt_secs: f32) -> bool {

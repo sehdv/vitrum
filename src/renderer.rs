@@ -134,6 +134,8 @@ struct EffectState {
     effects: GlassEffects,
     clock: EffectClock,
     written: GpuEffects,
+    /// A solid pane shows no effects; their clock runs on.
+    solid: bool,
 }
 
 impl EffectState {
@@ -143,6 +145,7 @@ impl EffectState {
             clock: EffectClock::default(),
             // A new pipeline's buffer holds the default.
             written: GpuEffects::default(),
+            solid: false,
         }
     }
 
@@ -157,12 +160,17 @@ impl EffectState {
     /// Returns `true` if a new picture is due. A glass that is `gone` keeps time
     /// without one.
     fn step(&mut self, dt_secs: f32, gone: bool) -> bool {
-        self.clock.step(self.effects, dt_secs) && !gone
+        self.clock.step(self.effects, dt_secs) && !gone && !self.solid
     }
 
     /// The values to write before the next draw, if the buffer holds others.
     fn pending_write(&self) -> Option<GpuEffects> {
-        Some(self.clock.gpu(self.effects)).filter(|v| *v != self.written)
+        let shown = if self.solid {
+            GpuEffects::default()
+        } else {
+            self.clock.gpu(self.effects)
+        };
+        Some(shown).filter(|v| *v != self.written)
     }
 }
 
@@ -548,6 +556,7 @@ impl GlassRenderer {
     /// again with `None`.
     pub fn set_solid_backdrop(&mut self, rgb: Option<[f32; 3]>) {
         if self.solid.set(rgb) {
+            self.effects.solid = rgb.is_some();
             self.dirty = true;
         }
     }
@@ -929,6 +938,10 @@ mod selfcheck_outline_renderer;
 #[cfg(test)]
 #[path = "tests/selfcheck_solid_fill.rs"]
 mod selfcheck_solid_fill;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_effects_solid.rs"]
+mod selfcheck_effects_solid;
 
 #[cfg(test)]
 mod tests {
