@@ -86,13 +86,13 @@ impl State {
         ));
     }
 
+    /// The worker publishes the status of a kept window only after each turn.
     fn status(&self, hwnd: Hwnd) -> Option<WindowStatus> {
-        self.shared
-            .read()
-            .expect("lock")
-            .statuses
-            .get(&hwnd)
-            .copied()
+        let kept = self.windows.get(&hwnd).map(|w| w.status);
+        kept.or_else(|| {
+            let snap = self.shared.read().expect("lock");
+            snap.statuses.get(&hwnd).copied()
+        })
     }
 }
 
@@ -131,11 +131,11 @@ fn every_error_gives_the_picture_only_when_it_is_for_good() {
             CAPTURE_FAILS.set(None);
             let want = match (for_good, with_fallback) {
                 (true, true) => Some((Some((picture(1), BackdropArea::Window)), Some(true))),
-                (true, false) => None,
-                (false, _) => Some((None, None)),
+                // Kept, and tried again later.
+                (true, false) | (false, _) => Some((None, None)),
             };
             check(&state, hwnd, &want, &at);
-            if want.is_none() {
+            if for_good && !with_fallback {
                 assert_eq!(state.status(hwnd), Some(WindowStatus::Fallback), "{at}");
             }
             cases += 1;
@@ -214,7 +214,7 @@ fn any_order_of_commands_leaves_each_window_with_the_right_source() {
                     }
                     (_, 1, None) => {
                         seen[2] += 1;
-                        None
+                        Some((None, None))
                     }
                     _ => {
                         seen[3] += 1;
@@ -224,7 +224,8 @@ fn any_order_of_commands_leaves_each_window_with_the_right_source() {
             }
         }
         CAPTURE_FAILS.set(None);
-        if op >= 2 && model[kind].is_none() {
+        let no_glass = op > 2 && (kind, failure) == (0, 1) && fallback.is_none();
+        if no_glass || (op >= 2 && model[kind].is_none()) {
             assert_eq!(state.status(hwnd), Some(WindowStatus::Fallback), "{step}");
         }
         for (hwnd, kind) in targets {

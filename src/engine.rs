@@ -354,9 +354,8 @@ impl GlassEngine {
 
     /// Sets the picture shown, covering the window, when a window cannot be
     /// captured for good; `None` removes it. A window already on a picture keeps
-    /// it. A window whose status is [`WindowStatus::Fallback`] gets a picture set
-    /// later only when attached again; one still being retried (hidden when
-    /// attached, or lost later) gets it at its next retry.
+    /// it. A live window still without glass, also one whose attach failed, gets a
+    /// picture set later at its next retry (once shown), if its error is for good.
     pub fn set_fallback_image(&self, image: Option<BackdropImage>) {
         let _ = self.tx.send(EngineCmd::SetFallbackImage(image));
     }
@@ -531,6 +530,8 @@ struct ManagedWindow {
     /// Since when the renderer has been asked without giving a result.
     waiting_since: Option<Instant>,
     status: WindowStatus,
+    /// Whether a renderer was made since the attach.
+    had_glass: bool,
     last_render: Instant,
     frame_counter: u64,
     sampling: SampleRule,
@@ -677,6 +678,17 @@ fn failed_status(err: &CaptureError) -> WindowStatus {
     }
 }
 
+/// Plans the next attempt. A window that had glass reads as recovering, whatever the error.
+fn rebuild_failed(win: &mut ManagedWindow, err: &CaptureError) {
+    let delay = win.recovery.next_delay_capped(Duration::from_secs(3));
+    win.next_recovery_at = Some(Instant::now() + delay);
+    win.status = if win.had_glass {
+        WindowStatus::Recovering
+    } else {
+        failed_status(err)
+    };
+}
+
 fn run_worker(
     rx: Receiver<EngineCmd>,
     shared: Arc<RwLock<SharedSnapshot>>,
@@ -807,8 +819,7 @@ fn run_worker(
                 match attach_renderer(
                     hwnd,
                     win.options,
-                    win.liquid,
-                    win.effects,
+                    (win.liquid, win.effects),
                     &looks,
                     &mut win.source,
                     fallback_image(&shared),
@@ -816,6 +827,7 @@ fn run_worker(
                 ) {
                     Ok(reattached) => {
                         win.renderer = Some(reattached);
+                        win.had_glass = true;
                         win.waiting_since = None;
                         win.recovery.reset();
                         win.next_recovery_at = None;
@@ -823,9 +835,7 @@ fn run_worker(
                         win.status = WindowStatus::Running;
                     }
                     Err(err) => {
-                        let delay = win.recovery.next_delay_capped(Duration::from_secs(3));
-                        win.next_recovery_at = Some(Instant::now() + delay);
-                        win.status = failed_status(&err);
+                        rebuild_failed(win, &err);
                         continue;
                     }
                 }
@@ -841,8 +851,7 @@ fn run_worker(
                 match attach_renderer(
                     hwnd,
                     win.options,
-                    win.liquid,
-                    win.effects,
+                    (win.liquid, win.effects),
                     &looks,
                     &mut win.source,
                     fallback_image(&shared),
@@ -852,6 +861,7 @@ fn run_worker(
                         #[cfg(test)]
                         tests::count_rebuild(hwnd);
                         win.renderer = Some(reattached);
+                        win.had_glass = true;
                         win.waiting_since = None;
                         win.recovery.reset();
                         win.next_recovery_at = None;
@@ -859,9 +869,7 @@ fn run_worker(
                         win.status = WindowStatus::Running;
                     }
                     Err(err) => {
-                        let delay = win.recovery.next_delay_capped(Duration::from_secs(3));
-                        win.next_recovery_at = Some(Instant::now() + delay);
-                        win.status = failed_status(&err);
+                        rebuild_failed(win, &err);
                         continue;
                     }
                 }
@@ -1026,8 +1034,7 @@ fn attach_capture(hwnd: Hwnd, options: GlassOptions) -> Result<GlassRenderer, Ca
 fn attach_renderer(
     hwnd: Hwnd,
     options: GlassOptions,
-    liquid: LiquidParams,
-    effects: GlassEffects,
+    (liquid, effects): (LiquidParams, GlassEffects),
     looks: &Looks,
     source: &mut Option<Picture>,
     fallback: Option<BackdropImage>,
@@ -1035,6 +1042,10 @@ fn attach_renderer(
 ) -> Result<GlassRenderer, CaptureError> {
     #[cfg(test)]
     if let Some(err) = selfcheck_retry_attach::refuse(hwnd) {
+        return Err(err);
+    }
+    #[cfg(test)]
+    if let Some(err) = selfcheck_retry_status::refuse(hwnd) {
         return Err(err);
     }
     let (options, solid) = creation_look(options, looks);
@@ -1122,6 +1133,7 @@ fn handle_cmd(
                         next_recovery_at: Some(Instant::now()),
                         waiting_since: None,
                         status: WindowStatus::Paused(vis),
+                        had_glass: false,
                         last_render: Instant::now() - Duration::from_secs(1),
                         frame_counter: 0,
                         sampling: SampleRule::default(),
@@ -1139,8 +1151,7 @@ fn handle_cmd(
             match attach_renderer(
                 hwnd,
                 options,
-                liquid,
-                effects,
+                (liquid, effects),
                 looks,
                 &mut source,
                 fallback,
@@ -1163,6 +1174,7 @@ fn handle_cmd(
                             next_recovery_at: None,
                             waiting_since: None,
                             status: WindowStatus::Running,
+                            had_glass: true,
                             last_render: Instant::now() - Duration::from_secs(1),
                             frame_counter: 0,
                             sampling: SampleRule::default(),
@@ -1198,6 +1210,7 @@ fn handle_cmd(
                                 next_recovery_at: Some(Instant::now() + delay),
                                 waiting_since: None,
                                 status: failed_status(&err),
+                                had_glass: false,
                                 last_render: Instant::now() - Duration::from_secs(1),
                                 frame_counter: 0,
                                 sampling: SampleRule::default(),
@@ -1442,6 +1455,10 @@ mod selfcheck_keep_lenses;
 #[cfg(test)]
 #[path = "tests/selfcheck_retry_attach.rs"]
 mod selfcheck_retry_attach;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_retry_status.rs"]
+mod selfcheck_retry_status;
 
 #[cfg(test)]
 #[path = "tests/selfcheck_still_effects.rs"]

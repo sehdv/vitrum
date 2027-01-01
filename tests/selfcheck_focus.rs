@@ -349,7 +349,7 @@ fn a_press_or_losing_the_element_hides_the_ring() {
         settle(&mut m);
         assert!(m.ring_lens().is_none());
     }
-    // After a press, focus() does not show the ring; a press on no trap member leaves it.
+    // After a press, focus() does not show the ring; nor does a press beside the members of a trap leave it.
     let mut m = row(3);
     tab(&mut m);
     down(&mut m, 200.0, 100.0);
@@ -363,9 +363,11 @@ fn a_press_or_losing_the_element_hides_the_ring() {
     m.push_trap(&[1]);
     tab(&mut m);
     settle(&mut m);
+    assert!(m.ring_lens().is_some());
     down(&mut m, 300.0, 100.0);
     settle(&mut m);
-    assert_eq!(lens(&m).opacity, 1.0);
+    assert!(m.ring_lens().is_none());
+    assert_eq!(m.focused(), Some(1));
 }
 
 /// The same rules written another way: an unregistered focused element stays in the list
@@ -462,8 +464,8 @@ impl Model {
             .map(|i| self.list[i])
             .find(|e| (px - e.1).abs() <= 10.0 && (py - e.2).abs() <= 10.0)
             .map(|e| e.0);
+        self.shown = false;
         if hit.is_some() || self.traps.is_empty() {
-            self.shown = false;
             self.set(hit);
         }
         hit

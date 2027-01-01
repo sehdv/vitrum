@@ -112,13 +112,7 @@ fn a_window_that_cannot_be_captured_shows_the_fallback_picture() {
         ("shown, picture set", GONE, true, true, Running),
         ("shown, none set", GONE, false, true, Fallback),
         ("hidden then shown, picture set", GONE, true, false, Running),
-        (
-            "hidden then shown, none set",
-            GONE,
-            false,
-            false,
-            Recovering,
-        ),
+        ("hidden then shown, none set", GONE, false, false, Fallback),
         ("recoverable, shown", LATER, true, true, Recovering),
         (
             "recoverable, hidden then shown",
@@ -146,7 +140,7 @@ fn a_window_that_cannot_be_captured_shows_the_fallback_picture() {
 }
 
 #[test]
-fn a_fallback_picture_reaches_only_windows_attached_after_it() {
+fn a_fallback_picture_reaches_a_window_that_has_no_glass_yet() {
     let worker = Worker::start(GONE);
     let win = on_top(true);
     let hwnd = win.hwnd();
@@ -157,7 +151,7 @@ fn a_fallback_picture_reaches_only_windows_attached_after_it() {
     worker.settles(hwnd, WindowStatus::Fallback, "cleared before attach");
 
     worker.send(EngineCmd::SetFallbackImage(Some(red())));
-    worker.settles(hwnd, WindowStatus::Fallback, "set after the failure");
+    worker.settles(hwnd, WindowStatus::Running, "set after the failure");
 
     worker.attach(hwnd);
     worker.settles(hwnd, WindowStatus::Running, "attached again");
@@ -190,8 +184,7 @@ fn a_rebuild_keeps_the_windows_picture() {
         let built = attach_renderer(
             win.hwnd(),
             GlassOptions::default(),
-            LiquidParams::default(),
-            GlassEffects::default(),
+            (LiquidParams::default(), GlassEffects::default()),
             &settings(),
             source,
             fallback,
