@@ -437,7 +437,7 @@ impl GlassRenderer {
     }
 
     /// Draws the glass over the app's own texture, on its device and immediate
-    /// context, so call the renderer only from the thread that uses that context.
+    /// context, so call the renderer, and drop it, only from the thread that uses that context.
     /// The texture is never written; call [`Self::backdrop_changed`] after drawing
     /// into it. A frame that is drawn clears the context's state, so set yours
     /// again after [`Self::render_frame`]. Unusable textures are refused.

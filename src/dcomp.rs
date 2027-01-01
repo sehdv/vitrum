@@ -107,6 +107,13 @@ impl DirectCompPresenter {
             unsafe { DCompositionCreateDevice(&dxgi_device) }
                 .map_err(|e| CaptureError::win("DCompositionCreateDevice", e))?;
 
+        let raw_hwnd = HWND(hwnd.0 as *mut c_void);
+        // Before the swap chain: a refused window must not make one, which would stay until a flush.
+        // SAFETY: `topmost = false` binds the lower DirectComposition target so the host UI
+        // (e.g. GPUI) keeps the upper target (`topmost = true`) above the glass.
+        let target = unsafe { dcomp_device.CreateTargetForHwnd(raw_hwnd, false) }
+            .map_err(|e| CaptureError::win("CreateTargetForHwnd(topmost=false)", e))?;
+
         // SAFETY: `CreateDXGIFactory2` creates a standard DXGI factory with no preconditions.
         let factory: IDXGIFactory2 = unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)) }
             .map_err(|e| CaptureError::win("CreateDXGIFactory2", e))?;
@@ -143,12 +150,6 @@ impl DirectCompPresenter {
                 (sc, 0)
             }
         };
-
-        let raw_hwnd = HWND(hwnd.0 as *mut c_void);
-        // SAFETY: `topmost = false` binds the lower DirectComposition target so the host UI
-        // (e.g. GPUI) keeps the upper target (`topmost = true`) above the glass.
-        let target = unsafe { dcomp_device.CreateTargetForHwnd(raw_hwnd, false) }
-            .map_err(|e| CaptureError::win("CreateTargetForHwnd(topmost=false)", e))?;
 
         // SAFETY: Creating a visual, attaching the swap chain, setting it as root, and committing.
         let visual = unsafe { dcomp_device.CreateVisual() }
@@ -320,6 +321,18 @@ impl Drop for DirectCompPresenter {
             let _ = self.target.SetRoot(None);
             let _ = self.dcomp_device.Commit();
         }
+        // Windows destroys a released swap chain only at a flush of its device context.
+        // shortcut: the fields are released after this, so the last dropped chain waits for the
+        // next flush; put `swap_chain` in an `Option` if that ever matters.
+        // SAFETY: A live swap chain; `drop` runs on the thread that owns the presenter, which is
+        // not `Send`, and so on the one that uses the immediate context.
+        unsafe {
+            if let Ok(device) = self.swap_chain.GetDevice::<ID3D11Device>()
+                && let Ok(context) = device.GetImmediateContext()
+            {
+                context.Flush();
+            }
+        }
     }
 }
 
@@ -340,6 +353,10 @@ fn create_backbuffer_rtv(
 #[cfg(test)]
 #[path = "tests/selfcheck_dcomp_handle.rs"]
 mod selfcheck_dcomp_handle;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_dcomp_taken.rs"]
+mod selfcheck_dcomp_taken;
 
 #[cfg(test)]
 mod tests {
