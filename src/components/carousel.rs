@@ -32,7 +32,7 @@ pub struct GlassCarousel {
     active: usize,
     scroll_page: Spring1D,
     drag: Option<Drag>,
-    /// Samples the shown offset in px.
+    /// Samples how far the pointer has moved the shown offset, in px.
     tracker: VelocityTracker,
 }
 
@@ -150,7 +150,7 @@ impl GlassCarousel {
                 saved: clicked.map(|_| offset),
                 from: None,
             });
-            self.tracker.reset(offset * self.bounds.width);
+            self.tracker.reset(0.0);
         }
         clicked
     }
@@ -220,8 +220,16 @@ impl GlassCarousel {
         if drag.from.is_none() {
             self.slide(dt_secs);
         }
+        // The movement of the pointer alone: pages that still slide under it do not count.
+        // shortcut: past an end, samples from before the drag starts use the resistance at the
+        // offset of that moment, which can shift the speed by under 6 px in 80 ms; keep the
+        // pointer apart from the resistance if that gets noticed.
+        let still = self.shown(Drag {
+            x: drag.down_x,
+            ..drag
+        });
         self.tracker
-            .push(dt_secs, self.shown(drag) * self.bounds.width);
+            .push(dt_secs, (self.shown(drag) - still) * self.bounds.width);
         true
     }
 
