@@ -55,6 +55,8 @@ pub enum KeyCode {
     PageDown,
     /// Forward delete, distinct from `Backspace`.
     Delete,
+    /// Asks for a new item, the counterpart of `Delete`.
+    Insert,
 }
 
 /// Normalized keyboard shortcut (`Modifiers + KeyCode`).
