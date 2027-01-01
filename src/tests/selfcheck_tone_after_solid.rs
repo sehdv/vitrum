@@ -302,7 +302,7 @@ fn a_return_from_solid_takes_the_new_backdrop_whole() {
 }
 
 /// Glass all the time, and an app that opted out while transparency is off: the first frame is
-/// taken whole, and later changes only on an 8th frame and smoothed.
+/// taken whole, and later changes smoothed: on an 8th frame or once the pane has been quiet.
 #[test]
 fn a_pane_never_solid_samples_as_before() {
     in_child("a_pane_never_solid_samples_as_before", || {
@@ -313,25 +313,23 @@ fn a_pane_never_solid_samples_as_before() {
                 setting.set(transparency);
                 let mut stage = Stage::new(dark);
                 let engine = start(&case, &stage, follow);
-                let (mut frames, mut last) =
-                    (engine.metrics().frames_rendered, luma(&engine, &stage));
+                let mut last = luma(&engine, &stage);
                 assert!(whole(last, dark), "{case}: first frame {last}");
-                let (first, target) = (last, if dark { 1.0 } else { 0.0 });
+                let target = if dark { 1.0 } else { 0.0 };
                 stage.cover = None;
                 let mut steps = 0;
                 for i in 0..24 {
                     draw(&case, &engine, &stage, i);
                     pump(Duration::from_millis(100));
-                    let (drawn, now) = (engine.metrics().frames_rendered, luma(&engine, &stage));
+                    let now = luma(&engine, &stage);
                     if now != last {
-                        assert!(drawn / 8 > frames / 8, "{case}: sampled at frame {drawn}");
-                        if steps == 0 {
-                            let part = (now - first) / (target - first);
-                            assert!((0.15..0.45).contains(&part), "{case}: moved {part}");
-                        }
+                        // What is left of the way; the draw and the quiet after it may both sample.
+                        let part = (now - last) / (target - last);
+                        let most = if steps == 0 { 0.9 } else { 1.0 };
+                        assert!(part > 0.0 && part <= most, "{case}: moved {part}");
                         steps += 1;
                     }
-                    (frames, last) = (drawn, now);
+                    last = now;
                 }
                 assert!(steps >= 2, "{case}: {steps} later samples");
             }
