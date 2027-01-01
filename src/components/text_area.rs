@@ -67,6 +67,7 @@ impl GlassTextArea {
     /// An empty, unfocused area at `bounds` for at most `max_chars` characters.
     #[must_use]
     pub fn new(bounds: UiRect, max_chars: usize) -> Self {
+        let bounds = UiRect::new(bounds.x, bounds.y, bounds.width, bounds.height);
         Self {
             bounds,
             edit: TextEdit::new("", max_chars, true),
