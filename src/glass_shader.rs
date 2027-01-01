@@ -250,6 +250,10 @@ mod selfcheck_soft_seams;
 mod selfcheck_merged_tint;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_far_member.rs"]
+mod selfcheck_far_member;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::blur::BlurPyramid;

@@ -439,6 +439,12 @@ LensValues fold_lens(LensValues a, LensValues b, GpuLens b_lens, float2 px, floa
     if (h <= 0.0) {
         return a;
     }
+    // No blend: `a` may be a member parked far away, whose infinite distance and NaN
+    // normal would survive a weight of 0 in `lerp`.
+    if (h >= 1.0) {
+        b.normal = lens_normal(b_lens, px);
+        return b;
+    }
     LensValues v;
     v.dist = lerp(a.dist, b.dist, h) - k * h * (1.0 - h);
     v.normal = lerp(a.normal, lens_normal(b_lens, px), h);
