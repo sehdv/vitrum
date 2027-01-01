@@ -56,7 +56,10 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Rust clippy (-D warnings)
-        run: cargo clippy --workspace --all-targets --keep-going -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --keep-going -- -D warnings
+          cargo clippy --workspace --all-targets --keep-going --features raw-window-handle -- -D warnings
+        shell: bash
 
   test:
     name: test (${{ matrix.suite }})
@@ -129,8 +132,10 @@ jobs:
               cargo test --lib snapshot:: &&
               cargo test --lib still_source:: &&
               cargo test --lib components::
+          - suite: capi
+            cmd: cargo test -p vitrum-capi
           - suite: integration-and-docs
-            cmd: cargo test --test '*' && cargo test --doc
+            cmd: cargo test --test '*' && cargo test --doc && cargo test --features raw-window-handle --test selfcheck_raw_window_handle
           - suite: library
             cmd: cargo test --lib
     steps:

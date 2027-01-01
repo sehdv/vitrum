@@ -129,6 +129,8 @@ pub use hdr::{
 };
 pub use hit_region::{HitRegion, HitRegionMap};
 pub use interop::HasRawHwnd;
+#[cfg(feature = "raw-window-handle")]
+pub use interop::WindowOf;
 pub use keybind::{KeyCode, Modifiers, Shortcut, ShortcutRegistry};
 pub use keyframes::{Keyframe, Keyframes, StaggerFrom, stagger_delay};
 pub use layout::{CrossAlign, StackAxis, layout_stack};
