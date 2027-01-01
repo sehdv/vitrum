@@ -370,6 +370,8 @@ struct ManagedWindow {
     /// Since when the renderer has been asked without giving a result.
     waiting_since: Option<Instant>,
     status: WindowStatus,
+    /// What the last failed attempt makes a window without glass read as.
+    failed_as: WindowStatus,
     /// Whether a renderer was made since the attach.
     had_glass: bool,
     last_render: Instant,
@@ -524,11 +526,17 @@ fn failed_status(err: &CaptureError) -> WindowStatus {
 fn rebuild_failed(win: &mut ManagedWindow, err: &CaptureError) {
     let delay = win.recovery.next_delay_capped(Duration::from_secs(3));
     win.next_recovery_at = Some(Instant::now() + delay);
-    win.status = if win.had_glass {
+    win.failed_as = failed_status(err);
+    win.status = waiting_status(win);
+}
+
+/// What a window reads as while it waits for its next attempt.
+fn waiting_status(win: &ManagedWindow) -> WindowStatus {
+    if win.had_glass {
         WindowStatus::Recovering
     } else {
-        failed_status(err)
-    };
+        win.failed_as
+    }
 }
 
 fn run_worker(
@@ -685,6 +693,10 @@ fn run_worker(
 
             if let Some(retry_at) = win.next_recovery_at {
                 if Instant::now() < retry_at {
+                    // Back in sight, it no longer reads as paused until the attempt.
+                    if matches!(win.status, WindowStatus::Paused(_)) {
+                        win.status = waiting_status(win);
+                    }
                     metrics.record_skipped();
                     continue;
                 }
@@ -905,6 +917,10 @@ fn attach_renderer(
     if let Some(err) = selfcheck_retry_status::refuse(hwnd) {
         return Err(err);
     }
+    #[cfg(test)]
+    if let Some(err) = selfcheck_retry_shown::refuse(hwnd) {
+        return Err(err);
+    }
     let (options, solid) = creation_look(options, looks);
     let over = |(image, area): &Picture| GlassRenderer::attach_image(hwnd, image, *area, options);
     let mut renderer = match source {
@@ -990,6 +1006,7 @@ fn handle_cmd(
                         next_recovery_at: Some(Instant::now()),
                         waiting_since: None,
                         status: WindowStatus::Paused(vis),
+                        failed_as: WindowStatus::Recovering,
                         had_glass: false,
                         last_render: Instant::now() - Duration::from_secs(1),
                         frame_counter: 0,
@@ -1031,6 +1048,7 @@ fn handle_cmd(
                             next_recovery_at: None,
                             waiting_since: None,
                             status: WindowStatus::Running,
+                            failed_as: WindowStatus::Recovering,
                             had_glass: true,
                             last_render: Instant::now() - Duration::from_secs(1),
                             frame_counter: 0,
@@ -1067,6 +1085,7 @@ fn handle_cmd(
                                 next_recovery_at: Some(Instant::now() + delay),
                                 waiting_since: None,
                                 status: failed_status(&err),
+                                failed_as: failed_status(&err),
                                 had_glass: false,
                                 last_render: Instant::now() - Duration::from_secs(1),
                                 frame_counter: 0,
@@ -1283,6 +1302,10 @@ mod selfcheck_retry_attach;
 #[cfg(test)]
 #[path = "tests/selfcheck_retry_status.rs"]
 mod selfcheck_retry_status;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_retry_shown.rs"]
+mod selfcheck_retry_shown;
 
 #[cfg(test)]
 #[path = "tests/selfcheck_still_effects.rs"]

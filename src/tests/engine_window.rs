@@ -18,6 +18,7 @@ pub(super) fn window_without_renderer(frame_counter: u64) -> ManagedWindow {
         next_recovery_at: None,
         waiting_since: None,
         status: WindowStatus::Running,
+        failed_as: WindowStatus::Recovering,
         had_glass: false,
         last_render: Instant::now(),
         frame_counter,
