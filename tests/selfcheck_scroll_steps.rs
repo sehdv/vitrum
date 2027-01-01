@@ -292,8 +292,8 @@ fn any_sequence_of_steps_counts_from_where_the_glide_ends() {
             let end = rest(&a);
             let max = [0, 1].map(|i| (content[i] - view[i]).max(0.0));
             let at = format!("seed {seed} op {op} {content:?} {view:?} {end:?} {delta:?}");
-            for i in 0..2 {
-                assert!(end[i] >= 0.0 && end[i] <= max[i], "{at}");
+            for (offset, max) in end.iter().zip(max) {
+                assert!((0.0..=max).contains(offset), "{at}");
             }
             let Some((delta, key)) = delta else {
                 continue;

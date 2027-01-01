@@ -381,7 +381,9 @@ fn page_keys_move_at_least_one_line_for_any_view_and_heights() {
                         (true, 0) => got == 0,
                         (false, 3) => got == 7,
                         // A view lower than the line: the neighbour.
-                        _ if !(view >= height) => got == if up { from - 1 } else { from + 1 } * 2,
+                        _ if view < height || view.is_nan() => {
+                            got == if up { from - 1 } else { from + 1 } * 2
+                        }
                         // Else the line the view's height away from this line's middle.
                         _ => {
                             let top = layout.caret(from * 2).y;
