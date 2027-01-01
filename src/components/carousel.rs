@@ -1,6 +1,7 @@
 //! Paginated liquid-glass carousel with spring-snapping offset and indicator dot lens.
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::momentum::{Deceleration, Momentum, VelocityTracker, rubber_band};
 use crate::spring::Spring1D;
@@ -69,6 +70,22 @@ impl GlassCarousel {
             self.active - 1
         };
         self.select(prev);
+    }
+
+    /// Right and PageDown advance, Left and PageUp go back (both wrap), Home and End jump to
+    /// the first and last page.
+    ///
+    /// Returns the new page, or `None` when the key left the page unchanged.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<usize> {
+        let last = self.page_count - 1;
+        match key {
+            KeyCode::Right | KeyCode::PageDown if last > 0 => self.next(),
+            KeyCode::Left | KeyCode::PageUp if last > 0 => self.prev(),
+            KeyCode::Home if self.active > 0 => self.select(0),
+            KeyCode::End if self.active < last => self.select(last),
+            _ => return None,
+        }
+        Some(self.active)
     }
 
     /// Processes clicks on the indicator dots and side zones, and horizontal swipes.

@@ -2,6 +2,7 @@
 //! spring-animated hover-to-expand width transitions.
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -62,6 +63,19 @@ impl GlassSidebar {
             SidebarMode::Expanded => SidebarMode::Compact,
         };
         self.set_mode(next);
+    }
+
+    /// Enter or Space toggles. Right expands one step and Left collapses to `Compact`;
+    /// only the application hides the sidebar.
+    pub fn on_key(&mut self, key: KeyCode) {
+        match (key, self.mode) {
+            (KeyCode::Enter | KeyCode::Space, _) => self.toggle(),
+            (KeyCode::Right, SidebarMode::Hidden) | (KeyCode::Left, SidebarMode::Expanded) => {
+                self.set_mode(SidebarMode::Compact);
+            }
+            (KeyCode::Right, SidebarMode::Compact) => self.set_mode(SidebarMode::Expanded),
+            _ => {}
+        }
     }
 
     /// Processes pointer hover to temporarily expand a `Compact` sidebar while hovered.

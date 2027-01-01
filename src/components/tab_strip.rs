@@ -1,6 +1,7 @@
 //! Browser/terminal-style closable liquid-glass tab strip with spring-sliding active tab lens.
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::SpringRect;
 
@@ -55,6 +56,9 @@ impl GlassTabStrip {
             return false;
         }
         self.tab_count -= 1;
+        if index < self.active {
+            self.active -= 1;
+        }
         if self.active >= self.tab_count {
             self.active = self.tab_count - 1;
         }
@@ -84,12 +88,39 @@ impl GlassTabStrip {
                     self.close_tab(i);
                     return Some(TabStripEvent::Closed(i));
                 }
-                self.active = i;
-                self.retarget();
+                self.select(i);
                 return Some(TabStripEvent::Selected(i));
             }
         }
         None
+    }
+
+    /// Right/Left selects the next or previous tab (both wrap), Home/End the
+    /// first or last, Delete closes the active one. Insert asks for a new tab,
+    /// like the `+` button, and leaves the strip as it is. Returns `None` for
+    /// every other key that changes nothing.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<TabStripEvent> {
+        let last = self.tab_count - 1;
+        let index = match key {
+            KeyCode::Right if self.active == last => 0,
+            KeyCode::Right => self.active + 1,
+            KeyCode::Left => self.active.checked_sub(1).unwrap_or(last),
+            KeyCode::Home => 0,
+            KeyCode::End => last,
+            KeyCode::Delete => {
+                let closed = self.active;
+                return self
+                    .close_tab(closed)
+                    .then_some(TabStripEvent::Closed(closed));
+            }
+            KeyCode::Insert => return Some(TabStripEvent::AddRequested),
+            _ => return None,
+        };
+        if index == self.active {
+            return None;
+        }
+        self.select(index);
+        Some(TabStripEvent::Selected(index))
     }
 
     /// Advances the active tab lens spring by `dt_secs`. Returns `true` while sliding.
@@ -117,6 +148,11 @@ impl GlassTabStrip {
             rim_boost: 1.4,
             tint_rgba: [0.0, 0.0, 0.0, 0.0],
         }
+    }
+
+    fn select(&mut self, index: usize) {
+        self.active = index;
+        self.retarget();
     }
 
     fn add_button_rect(&self) -> UiRect {

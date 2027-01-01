@@ -1,6 +1,7 @@
 //! Floating selection context action toolbar (like iOS/macOS floating glass selection bar).
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::{Spring1D, SpringRect};
 
@@ -63,12 +64,19 @@ impl GlassContextBar {
         match event {
             PointerEvent::Move { x, y } => {
                 let hit = self.hit_action(x, y);
-                self.hovered = hit;
                 if let Some(idx) = hit {
                     let r = self.action_rect(idx);
-                    self.hover_lens
-                        .set_target(r.x, r.y, r.width, r.height, 0.5 * r.height);
+                    let radius = 0.5 * r.width.min(r.height);
+                    if self.hovered.is_none() {
+                        // No highlight to glide from: start on the action.
+                        self.hover_lens =
+                            SpringRect::new(r.x, r.y, r.width, r.height, radius, 30.0);
+                    } else {
+                        self.hover_lens
+                            .set_target(r.x, r.y, r.width, r.height, radius);
+                    }
                 }
+                self.hovered = hit;
                 None
             }
             PointerEvent::Down { x, y } => {
@@ -86,6 +94,37 @@ impl GlassContextBar {
             }
             PointerEvent::Up { .. } => None,
         }
+    }
+
+    /// Processes a key, returning `Some(action_index)` on Enter or Space over a hovered action.
+    ///
+    /// Arrows (wrapping), Home and End move the hover as the pointer would; Escape hides the bar.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<usize> {
+        if !self.visible {
+            return None;
+        }
+        let last = self.action_count - 1;
+        let index = match key {
+            KeyCode::Right => self.hovered.map_or(0, |i| (i + 1) % self.action_count),
+            KeyCode::Left => self.hovered.and_then(|i| i.checked_sub(1)).unwrap_or(last),
+            KeyCode::Home => 0,
+            KeyCode::End => last,
+            KeyCode::Enter | KeyCode::Space => {
+                let clicked = self.hovered?;
+                self.hide();
+                return Some(clicked);
+            }
+            KeyCode::Escape => {
+                self.hide();
+                return None;
+            }
+            _ => return None,
+        };
+        // The middle of the slot as `hit_action` divides the bar: `action_rect` is at least
+        // 1 px wide, so its centre can fall in another slot when there are many actions.
+        let x = self.bounds.x + self.bounds.width * (index as f32 + 0.5) / self.action_count as f32;
+        let [_, y] = self.bounds.center();
+        self.on_pointer(PointerEvent::Move { x, y })
     }
 
     /// Advances springs by `dt_secs`. Returns `true` while animating.
@@ -111,6 +150,30 @@ impl GlassContextBar {
             opacity: op,
             refraction_boost: 1.4,
             rim_boost: 1.5,
+            tint_rgba: [0.0, 0.0, 0.0, 0.0],
+        })
+    }
+
+    /// The highlighted action of the open bar, the one Enter would run.
+    #[must_use]
+    pub fn hovered(&self) -> Option<usize> {
+        self.hovered
+    }
+
+    /// Returns the [`LensSpec`] of the highlighted action, once the bar can be seen.
+    #[must_use]
+    pub fn hover_lens(&self) -> Option<LensSpec> {
+        self.hovered?;
+        let bar = self.bar_lens()?;
+        Some(LensSpec {
+            x: self.hover_lens.x.value,
+            y: self.hover_lens.y.value,
+            width: self.hover_lens.width.value.max(1.0),
+            height: self.hover_lens.height.value.max(1.0),
+            corner_radius: self.hover_lens.radius.value,
+            opacity: bar.opacity,
+            refraction_boost: 1.3,
+            rim_boost: 1.4,
             tint_rgba: [0.0, 0.0, 0.0, 0.0],
         })
     }

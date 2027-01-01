@@ -255,7 +255,8 @@ fn a_hidden_or_minimised_window_lets_the_worker_rest() {
             );
         };
         hide();
-        let before = ten_turns(&engine);
+        // The fastest of three: a stall of the machine here would make every later turn look short.
+        let before = (0..3).map(|_| ten_turns(&engine)).min().expect("three");
         let rests = |what: &str| {
             settle(&engine);
             let after = ten_turns(&engine);

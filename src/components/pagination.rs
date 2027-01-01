@@ -1,6 +1,7 @@
 //! Liquid glass pagination bar and horizontal/vertical scrollbar with fluid velocity stretch.
 
 use crate::components::{PointerEvent, UiRect};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -186,6 +187,29 @@ impl GlassPagination {
                 None
             }
         }
+    }
+
+    /// Moves one page along the axis (Left/Right or Up/Down, also PageUp and
+    /// PageDown) or to the first or last one (Home, End), without wrapping.
+    /// Returns the new page, or `None` when the page does not change.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<usize> {
+        let (back, forward) = match self.axis {
+            PaginationAxis::Horizontal => (KeyCode::Left, KeyCode::Right),
+            PaginationAxis::Vertical => (KeyCode::Up, KeyCode::Down),
+        };
+        let page = match key {
+            KeyCode::PageUp => self.current.saturating_sub(1),
+            KeyCode::PageDown => self.current + 1,
+            KeyCode::Home => 0,
+            KeyCode::End => self.pages,
+            _ if key == back => self.current.saturating_sub(1),
+            _ if key == forward => self.current + 1,
+            _ => return None,
+        };
+        let before = self.current;
+        // Also at an end: a pill left between pages by a scroll is aligned.
+        self.go_to(page);
+        (self.current != before).then_some(self.current)
     }
 
     /// Advances spring physics by `dt_secs`.
