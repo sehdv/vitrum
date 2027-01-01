@@ -535,16 +535,17 @@ float4 ps_glass(PsIn i) : SV_Target {
     [branch]
     if (surface.x > 0.5 && surface.z > 0.0) {
         s = relief_slope(p);
-        // The fold reads a relief at least this deep and fades by the factor below, so
-        // it does not also fall with a flattening slope. Both depend on `product` only.
+        // While presence flattens the relief, the fold reads it at least 0.55 deep, or at
+        // its own depth if shallower, and fades by the factor below, so it falls once.
         float product = surface.z * presence;
-        float depth = max(product, 0.55);
+        float depth = max(product, min(surface.z, 0.55));
         relief = s * depth * min(surface.y * 0.5, 24.0);
         // Where neighbours read far apart, sharp lines would break into dots.
         fold = smoothstep(0.8, 1.8, max(length(ddx(relief)), length(ddy(relief))));
-        relief *= product / depth;
-        // 1 from a product of 0.45 up.
-        fold *= smoothstep(0.0, 1.0, 2.25 * product);
+        // At presence 1 the GPU's `product / depth` can miss 1 by a rounding step.
+        relief *= presence < 1.0 ? product / depth : 1.0;
+        // 1 at presence 1, and from a product of 0.45 up.
+        fold *= smoothstep(0.0, 1.0, max(2.25 * product, presence));
     }
 
     if (shape_alpha <= 0.001 && shadow_alpha <= 0.001) {

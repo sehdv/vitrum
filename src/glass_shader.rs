@@ -246,6 +246,10 @@ mod selfcheck_compiled_widths;
 mod selfcheck_soft_seams;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_fold_full_presence.rs"]
+mod selfcheck_fold_full_presence;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::blur::BlurPyramid;
