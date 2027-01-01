@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::backdrop::{BackdropArea, BackdropImage};
 use crate::dpi::window_scale_factor;
-use crate::effects::GlassEffects;
+use crate::effects::{EffectClock, GlassEffects};
 use crate::glass_shader::GlassOutline;
 use crate::lens::{LensSpec, MAX_LENSES};
 use crate::liquid::LiquidParams;
@@ -358,6 +358,8 @@ struct ManagedWindow {
     options: GlassOptions,
     liquid: LiquidParams,
     effects: GlassEffects,
+    /// The time the effects have reached, kept for the renderers still to come.
+    effect_clock: EffectClock,
     /// The picture every renderer of this window is built over; `None`: the screen.
     source: Option<Picture>,
     /// The wanted lens of every slot, kept for the renderers still to come.
@@ -685,9 +687,7 @@ fn run_worker(
             let starved = None;
             #[cfg(test)]
             let starved = tests::starve(hwnd);
-            // No wait: a window without a frame must not hold up the others.
-            let render_res =
-                starved.map_or_else(|| renderer.render_frame(Some(Duration::ZERO)), Err);
+            let render_res = starved.map_or_else(|| draw(renderer, &mut win.effect_clock), Err);
             if render_res.is_ok() {
                 win.waiting_since = None;
             }
@@ -754,6 +754,15 @@ fn run_worker(
         metrics.update_state(windows.len(), active_mode, max_fps);
         publish_snapshot(&shared, &windows, metrics.snapshot());
     }
+}
+
+/// Renders a frame at the window's effect time, which the renderer moves on. No
+/// wait: a window without a frame must not hold up the others.
+fn draw(renderer: &mut GlassRenderer, clock: &mut EffectClock) -> Result<bool, CaptureError> {
+    renderer.set_effect_clock(*clock);
+    let drawn = renderer.render_frame(Some(Duration::ZERO));
+    *clock = renderer.effect_clock();
+    drawn
 }
 
 /// The options and solid colour a new renderer starts with. No frame has been
@@ -857,9 +866,9 @@ fn handle_cmd(
         }
         EngineCmd::Attach { hwnd, mut options } => {
             // Drop any existing GlassRenderer (and its DirectComposition lower target) first.
-            let (liquid, effects) = windows
+            let (liquid, effects, effect_clock) = windows
                 .remove(&hwnd)
-                .map_or_else(Default::default, |w| (w.liquid, w.effects));
+                .map_or_else(Default::default, |w| (w.liquid, w.effects, w.effect_clock));
             if let Some(look) = *global_look {
                 options.look = look;
             }
@@ -874,6 +883,7 @@ fn handle_cmd(
                         options,
                         liquid,
                         effects,
+                        effect_clock,
                         source,
                         lenses: [None; MAX_LENSES],
                         tracker: BackdropTracker::default(),
@@ -912,6 +922,7 @@ fn handle_cmd(
                             options,
                             liquid,
                             effects,
+                            effect_clock,
                             source,
                             lenses: [None; MAX_LENSES],
                             tracker: BackdropTracker::default(),
@@ -946,6 +957,7 @@ fn handle_cmd(
                                 options,
                                 liquid,
                                 effects,
+                                effect_clock,
                                 source,
                                 lenses: [None; MAX_LENSES],
                                 tracker: BackdropTracker::default(),
@@ -1154,3 +1166,7 @@ mod selfcheck_keep_lenses;
 #[cfg(test)]
 #[path = "tests/selfcheck_still_effects.rs"]
 mod selfcheck_still_effects;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_effect_clock_kept.rs"]
+mod selfcheck_effect_clock_kept;
