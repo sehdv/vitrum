@@ -558,6 +558,12 @@ impl GlassRenderer {
         }
     }
 
+    /// The effects it holds, for the tests.
+    #[cfg(test)]
+    pub(crate) fn held_effects(&self) -> GlassEffects {
+        self.effects.effects
+    }
+
     /// The time the effects have reached.
     pub(crate) fn effect_clock(&self) -> EffectClock {
         self.effects.clock
