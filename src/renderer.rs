@@ -38,7 +38,7 @@ use crate::types::{
     CaptureConfig, CaptureError, CaptureMode, Hwnd, ScreenRect, TextureRegion, compute_bgra_stats,
     crop_screen_rect_to_texture,
 };
-use crate::wgc::{CapturedFrame, MonitorCapture};
+use crate::wgc::{CaptureDevice, CapturedFrame, MonitorCapture};
 
 /// Per-window glass configuration options.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -425,8 +425,13 @@ impl GlassRenderer {
             capture_config.excluded_windows.push(hwnd);
         }
         let win_rect = query_client_screen_rect(hwnd)?;
-        let capture = MonitorCapture::start_for_window(Some(hwnd), capture_config)?;
-        Self::over(hwnd, win_rect, Capture::Monitor(capture), options)
+        let device = CaptureDevice::for_window(Some(hwnd))?;
+        // The window is taken before the capture starts: a refused one makes no capture item. A
+        // failed capture drops the presenter, which frees the window again.
+        let (width, height) = (win_rect.width(), win_rect.height());
+        let dcomp = DirectCompPresenter::new(device.device(), hwnd, width, height)?;
+        let capture = device.start(capture_config)?;
+        Self::presenting(hwnd, Capture::Monitor(capture), dcomp, options)
     }
 
     /// Draws the glass over a picture instead of the screen; nothing is captured.
@@ -463,8 +468,18 @@ impl GlassRenderer {
         capture: Capture,
         options: GlassOptions,
     ) -> Result<Self, CaptureError> {
+        let (width, height) = (win_rect.width(), win_rect.height());
+        let dcomp = DirectCompPresenter::new(capture.device(), hwnd, width, height)?;
+        Self::presenting(hwnd, capture, dcomp, options)
+    }
+
+    fn presenting(
+        hwnd: Hwnd,
+        capture: Capture,
+        dcomp: DirectCompPresenter,
+        options: GlassOptions,
+    ) -> Result<Self, CaptureError> {
         let device = capture.device();
-        let dcomp = DirectCompPresenter::new(device, hwnd, win_rect.width(), win_rect.height())?;
         let gpu_timer = GpuTimer::new(device)?;
         let blur = BlurPyramid::new(device)?;
         let glass = GlassPipeline::new(device)?;
@@ -1040,6 +1055,10 @@ fn query_client_screen_rect(hwnd: Hwnd) -> Result<ScreenRect, CaptureError> {
         bottom: rc.bottom,
     })
 }
+
+#[cfg(test)]
+#[path = "tests/selfcheck_capture_handles.rs"]
+mod selfcheck_capture_handles;
 
 #[cfg(test)]
 #[path = "tests/selfcheck_echo.rs"]
