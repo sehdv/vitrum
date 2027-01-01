@@ -177,34 +177,18 @@ impl Drop for AffinityGuard {
     }
 }
 
-/// Captures a Windows monitor with specific windows excluded from the captured frames.
-pub struct MonitorCapture {
+/// A D3D device for the monitor under a window, made before the capture starts on it, so that
+/// a window that cannot take the glass is refused without a capture item.
+pub(crate) struct CaptureDevice {
     d3d: D3dContext,
-    frame_pool: Direct3D11CaptureFramePool,
-    session: GraphicsCaptureSession,
-    _item: GraphicsCaptureItem,
+    hmonitor: HMONITOR,
     monitor_rect: ScreenRect,
-    mode: CaptureMode,
-    _affinity_guard: AffinityGuard,
-    item_closed: Arc<AtomicBool>,
-    closed_token: Option<i64>,
 }
 
-impl MonitorCapture {
-    /// Starts capturing the monitor containing `reference_window` (or the primary monitor if `None`).
-    pub fn start_for_window(
-        reference_window: Option<Hwnd>,
-        config: CaptureConfig,
-    ) -> Result<Self, CaptureError> {
+impl CaptureDevice {
+    /// The device of the monitor containing `reference_window` (or the primary one if `None`).
+    pub(crate) fn for_window(reference_window: Option<Hwnd>) -> Result<Self, CaptureError> {
         ensure_winrt_initialized()?;
-
-        if !GraphicsCaptureSession::IsSupported()
-            .map_err(|e| CaptureError::win("GraphicsCaptureSession::IsSupported", e))?
-        {
-            return Err(CaptureError::Unsupported(
-                "Windows.Graphics.Capture is not supported on this system",
-            ));
-        }
 
         let raw_hwnd = reference_window
             .map(|h| HWND(h.0 as *mut c_void))
@@ -219,6 +203,36 @@ impl MonitorCapture {
 
         let monitor_rect = query_monitor_rect(hmonitor)?;
         let d3d = D3dContext::new_for_monitor(Some(hmonitor))?;
+
+        Ok(Self {
+            d3d,
+            hmonitor,
+            monitor_rect,
+        })
+    }
+
+    pub(crate) fn device(&self) -> &windows::Win32::Graphics::Direct3D11::ID3D11Device {
+        &self.d3d.device
+    }
+
+    /// Starts capturing the monitor on this device.
+    pub(crate) fn start(self, config: CaptureConfig) -> Result<MonitorCapture, CaptureError> {
+        let Self {
+            d3d,
+            hmonitor,
+            monitor_rect,
+        } = self;
+
+        // shortcut: Windows keeps a handle for every support question and every item made, so each
+        // successful attach costs two; cache the answer and the item per monitor if re-attaching
+        // becomes frequent.
+        if !GraphicsCaptureSession::IsSupported()
+            .map_err(|e| CaptureError::win("GraphicsCaptureSession::IsSupported", e))?
+        {
+            return Err(CaptureError::Unsupported(
+                "Windows.Graphics.Capture is not supported on this system",
+            ));
+        }
 
         let interop: IGraphicsCaptureItemInterop =
             windows_core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
@@ -275,7 +289,7 @@ impl MonitorCapture {
             });
         let closed_token = item.Closed(&closed_handler).ok();
 
-        let capture = Self {
+        let capture = MonitorCapture {
             d3d,
             frame_pool,
             session,
@@ -293,6 +307,29 @@ impl MonitorCapture {
             .map_err(|e| CaptureError::win("GraphicsCaptureSession::StartCapture", e))?;
 
         Ok(capture)
+    }
+}
+
+/// Captures a Windows monitor with specific windows excluded from the captured frames.
+pub struct MonitorCapture {
+    d3d: D3dContext,
+    frame_pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    _item: GraphicsCaptureItem,
+    monitor_rect: ScreenRect,
+    mode: CaptureMode,
+    _affinity_guard: AffinityGuard,
+    item_closed: Arc<AtomicBool>,
+    closed_token: Option<i64>,
+}
+
+impl MonitorCapture {
+    /// Starts capturing the monitor containing `reference_window` (or the primary monitor if `None`).
+    pub fn start_for_window(
+        reference_window: Option<Hwnd>,
+        config: CaptureConfig,
+    ) -> Result<Self, CaptureError> {
+        CaptureDevice::for_window(reference_window)?.start(config)
     }
 
     /// Returns which exclusion mode is active for this capture session.
