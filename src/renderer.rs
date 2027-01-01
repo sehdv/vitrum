@@ -635,7 +635,7 @@ impl GlassRenderer {
         let bounds_changed = self.last_window_rect != Some(win_rect);
 
         let mut got_new_frame = false;
-        // A still source's new picture; it does not count as a new captured frame below.
+        // A still source's new picture: a change, but no captured frame with areas and an echo.
         let mut got_new_picture = false;
         match &mut self.capture {
             Capture::Monitor(monitor) => {
@@ -665,7 +665,10 @@ impl GlassRenderer {
         }
 
         // Before any early return: the watches also work while nothing is drawn.
-        let new_frame = self.last_frame.as_ref().filter(|_| got_new_frame);
+        let new_frame = self
+            .last_frame
+            .as_ref()
+            .filter(|_| got_new_frame || got_new_picture);
         self.watches.note(
             Instant::now(),
             win_rect,
@@ -810,7 +813,13 @@ impl GlassRenderer {
                 none => none.insert(CalmGpu::new(&device)?),
             };
             let size = (frame.width(), frame.height());
-            let place = (win_rect, frame.monitor_rect(), size, blur_size.is_some());
+            let place = match &self.capture {
+                Capture::Monitor(_) => (win_rect, frame.monitor_rect(), size, blur_size.is_some()),
+                // A new picture may differ in size and area: calm follows it, so neither counts.
+                // shortcut: without blur the history is as large as the window's texels, so a picture
+                // at another scale on screen still jumps; resample the history if that shows.
+                Capture::Still(_) => (win_rect, win_rect, (0, 0), blur_size.is_some()),
+            };
             // Another amount of blur is another picture to follow, also on a still backdrop.
             let blur = (blur_passes, resolved_look.blur_offset);
             if std::mem::replace(&mut self.calm.blur, blur) != blur {
@@ -1108,6 +1117,10 @@ mod selfcheck_finish_motion;
 #[cfg(test)]
 #[path = "tests/selfcheck_still_renderer.rs"]
 mod selfcheck_still_renderer;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_still_sense.rs"]
+mod selfcheck_still_sense;
 
 #[cfg(test)]
 #[path = "tests/selfcheck_outline_renderer.rs"]
