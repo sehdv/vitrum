@@ -274,13 +274,16 @@ fn has(a: TextureRegion, (x, y): (u32, u32)) -> bool {
     x >= a.x && x < a.x + a.width && y >= a.y && y < a.y + a.height
 }
 
+/// Places of a picture, as the test draws them.
+type Spots<'a> = &'a [(u32, u32)];
+
 /// Who has to hear a frame, from the pixels counted one by one: a watch whose rect, rounded out
 /// to whole pixels, has a pixel on the monitor that differs from the last frame, and whose listed
 /// (without a list: whole) area reaches its threshold.
 fn oracle(
     watches: &[Watch],
     window: (i32, i32, i32, i32),
-    (before, now): (&[(u32, u32)], &[(u32, u32)]),
+    (before, now): (Spots, Spots),
     dirty: Option<&[TextureRegion]>,
 ) -> Vec<u32> {
     let (x, y, width, height) = window;

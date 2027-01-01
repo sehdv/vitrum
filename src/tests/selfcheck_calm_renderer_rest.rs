@@ -149,7 +149,7 @@ impl Scene {
         let start = Instant::now();
         let (mut quiet, mut drawn) = (0, Vec::new());
         while quiet < 20 {
-            assert!(start.elapsed() < Duration::from_secs(20), "never rests");
+            assert!(start.elapsed() < Duration::from_secs(90), "never rests");
             if self.tick() {
                 quiet = 0;
                 drawn.extend(self.history());

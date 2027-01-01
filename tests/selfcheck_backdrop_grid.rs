@@ -96,7 +96,8 @@ fn every_edge_pixel_lands_in_its_cell() {
 #[test]
 fn cell_values_follow_the_formulas() {
     // (left half, right half, rgb, luma, busy)
-    let table: [([u8; 3], [u8; 3], [f32; 3], f32, f32); 7] = [
+    type Row = ([u8; 3], [u8; 3], [f32; 3], f32, f32);
+    let table: [Row; 7] = [
         (BLACK, BLACK, [0.0; 3], 0.0, 0.0),
         (WHITE, WHITE, [1.0; 3], 1.0, 0.0),
         ([255, 0, 0], [255, 0, 0], [1.0, 0.0, 0.0], 0.2126, 0.0),

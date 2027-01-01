@@ -662,7 +662,7 @@ fn fresh(scene: &mut Scene) -> [u16; 2] {
 
 #[test]
 fn a_new_amount_of_blur_is_reached_on_a_still_backdrop() {
-    let Some(mut scene) = Scene::new(300, 720, Some(0.2)) else {
+    let Some(mut scene) = Scene::new(300, 660, Some(0.2)) else {
         return;
     };
     scene.halves(60);
@@ -698,7 +698,7 @@ fn a_new_amount_of_blur_is_reached_on_a_still_backdrop() {
 #[test]
 fn hold_freezes_on_the_way_and_a_resize_or_move_jumps_to_the_backdrop() {
     for (frost, x) in [(0.0, 600), (0.5, 900)] {
-        let Some(mut scene) = Scene::new(x, 720, Some(frost)) else {
+        let Some(mut scene) = Scene::new(x, 660, Some(frost)) else {
             return;
         };
         scene.renderer.set_calm(calm(0.5, false));
@@ -722,7 +722,7 @@ fn hold_freezes_on_the_way_and_a_resize_or_move_jumps_to_the_backdrop() {
         let frozen = brightness(&scene.renderer);
         assert!(frozen > 3000 && frozen < 60_000, "{frost}: {frozen}");
 
-        scene.move_glass(x, 720, 100, 60);
+        scene.move_glass(x, 660, 100, 60);
         assert!(scene.tick());
         assert_eq!(brightness(&scene.renderer), u16::MAX, "resize, {frost}");
         if frost == 0.0 {
@@ -733,7 +733,7 @@ fn hold_freezes_on_the_way_and_a_resize_or_move_jumps_to_the_backdrop() {
         scene.rest(brightness);
         on_the_way(&mut scene, BLACK, |v| v < 60_000);
         assert!(brightness(&scene.renderer) > 3000);
-        scene.move_glass(x + 8, 728, 100, 60);
+        scene.move_glass(x + 8, 668, 100, 60);
         assert!(scene.tick());
         assert_eq!(brightness(&scene.renderer), 0, "move, {frost}");
     }
