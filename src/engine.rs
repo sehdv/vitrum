@@ -345,11 +345,71 @@ struct ManagedWindow {
     status: WindowStatus,
     last_render: Instant,
     frame_counter: u64,
+    /// Clear from a drawn frame until the reading has arrived at what is behind.
+    settled: bool,
     last_pacing: Option<Duration>,
     was_rendered: bool,
     /// Every look handed on by `send_look`: the renderer has no getters.
     #[cfg(test)]
     sent: Vec<(LookParams, Option<[f32; 3]>)>,
+}
+
+/// How long a window over the screen draws nothing before it is sampled for that
+/// reason, so that a moving backdrop gets no samples beside those of its frames.
+const QUIET: Duration = Duration::from_millis(100);
+
+impl ManagedWindow {
+    /// Whether the worker still has to come back to this window for its reading.
+    fn awaits_sample(&self, looks: &Looks) -> bool {
+        !self.settled
+            && self.renderer.is_some()
+            && self.status == WindowStatus::Running
+            // A solid pane shows nothing of what is behind it.
+            && looks.adapt(self.options.look, self.tracker.reading()).1.is_none()
+    }
+
+    /// Whether to sample now, in a turn with nothing to draw.
+    fn idle_sample_due(&self, looks: &Looks) -> bool {
+        self.awaits_sample(looks) && (self.source.is_some() || self.last_render.elapsed() >= QUIET)
+    }
+}
+
+/// Samples what is behind the window.
+fn sample_backdrop(win: &mut ManagedWindow, looks: &Looks) {
+    let sample = win
+        .renderer
+        .as_ref()
+        .and_then(GlassRenderer::sample_tiny_backdrop_bgra);
+    ingest_sample(win, looks, sample.as_deref());
+}
+
+/// Takes a sample into the reading and hands on what changed. The reading has
+/// settled when a sample changes nothing to speak of, or when there is none.
+fn ingest_sample(win: &mut ManagedWindow, looks: &Looks, sample: Option<&[u8]>) {
+    let before = win.tracker.reading();
+    let reading = sample.map_or(before, |bgra| win.tracker.ingest_bgra(bgra));
+    let close = |a: f32, b: f32| (a - b).abs() < 0.001;
+    win.settled = close(before.luma, reading.luma)
+        && (0..3).all(|i| close(before.dominant_rgb[i], reading.dominant_rgb[i]));
+    if !win.settled {
+        hand_on_reading(win, looks);
+    }
+}
+
+/// Gives the renderer the window's reading, if it has one yet. A new renderer
+/// would else start without it.
+fn hand_on_reading(win: &mut ManagedWindow, looks: &Looks) {
+    let reading = win.tracker.reading();
+    if reading == BackdropReading::default() {
+        return;
+    }
+    if let Some(renderer) = win.renderer.as_mut() {
+        renderer.set_backdrop_luma(reading.luma);
+    }
+    // Only vibrancy puts the reading into the look.
+    if looks.vibrancy > 0.001 {
+        send_look(win, looks);
+    }
 }
 
 /// Hands the window's wished look, adapted, to its renderer.
@@ -541,6 +601,7 @@ fn run_worker(
                 ) {
                     Ok(reattached) => {
                         win.renderer = Some(reattached);
+                        hand_on_reading(win, &looks);
                         win.waiting_since = None;
                         win.last_pacing = None;
                     }
@@ -573,6 +634,7 @@ fn run_worker(
                         #[cfg(test)]
                         tests::count_rebuild(hwnd);
                         win.renderer = Some(reattached);
+                        hand_on_reading(win, &looks);
                         win.waiting_since = None;
                         win.recovery.reset();
                         win.next_recovery_at = None;
@@ -664,25 +726,19 @@ fn run_worker(
                     active_mode = win.renderer.as_ref().map(GlassRenderer::mode);
 
                     // Sample backdrop luma on first frame and every 8th frame thereafter.
-                    if (win.frame_counter == 1 || win.frame_counter.is_multiple_of(8))
-                        && let Some(sample) = win
-                            .renderer
-                            .as_ref()
-                            .and_then(GlassRenderer::sample_tiny_backdrop_bgra)
-                    {
-                        let reading = win.tracker.ingest_bgra(&sample);
-                        if let Some(renderer) = win.renderer.as_mut() {
-                            renderer.set_backdrop_luma(reading.luma);
-                        }
-                        if looks.vibrancy > 0.001 {
-                            send_look(win, &looks);
-                        }
+                    win.settled = false;
+                    if win.frame_counter == 1 || win.frame_counter.is_multiple_of(8) {
+                        sample_backdrop(win, &looks);
                     }
                 }
                 Ok(false) => {
                     win.status = WindowStatus::Running;
                     active_mode = win.renderer.as_ref().map(GlassRenderer::mode);
                     metrics.record_skipped();
+                    // A window at rest draws no frame that would take the samples.
+                    if win.idle_sample_due(&looks) {
+                        sample_backdrop(win, &looks);
+                    }
                 }
                 // No frame yet: keep the renderer and ask again next turn.
                 Err(err) if keep_waiting(&err, win.waiting_since.get_or_insert(t0).elapsed()) => {
@@ -842,6 +898,7 @@ fn handle_cmd(
                         status: WindowStatus::Paused(vis),
                         last_render: Instant::now() - Duration::from_secs(1),
                         frame_counter: 0,
+                        settled: true,
                         last_pacing: None,
                         was_rendered: false,
                         #[cfg(test)]
@@ -877,6 +934,7 @@ fn handle_cmd(
                             status: WindowStatus::Running,
                             last_render: Instant::now() - Duration::from_secs(1),
                             frame_counter: 0,
+                            settled: true,
                             last_pacing: None,
                             was_rendered: true,
                             #[cfg(test)]
@@ -908,6 +966,7 @@ fn handle_cmd(
                                 status: WindowStatus::Recovering,
                                 last_render: Instant::now() - Duration::from_secs(1),
                                 frame_counter: 0,
+                                settled: true,
                                 last_pacing: None,
                                 was_rendered: false,
                                 #[cfg(test)]
@@ -1093,3 +1152,7 @@ mod selfcheck_first_frame;
 #[cfg(test)]
 #[path = "tests/selfcheck_keep_lenses.rs"]
 mod selfcheck_keep_lenses;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_reading_settles.rs"]
+mod selfcheck_reading_settles;
