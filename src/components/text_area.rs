@@ -318,13 +318,16 @@ impl GlassTextArea {
             _ => finite_or(line.x, 0.0),
         };
         let up = matches!(key, KeyCode::Up | KeyCode::PageUp);
-        let distance = if matches!(key, KeyCode::Up | KeyCode::Down) {
-            line.height
+        let side = if up { -1.0 } else { 1.0 };
+        let paged = matches!(key, KeyCode::PageUp | KeyCode::PageDown);
+        let y = if paged && self.bounds.height >= line.height {
+            line.y + 0.5 * line.height + side * self.bounds.height
         } else {
-            self.bounds.height.max(line.height)
+            // Just past the line's edge: the neighbour may be much lower than this line, and
+            // the floor outlasts the rounding of a layout that works in larger numbers.
+            let edge = if up { line.y } else { line.y + line.height };
+            edge + side * (2.0 * f32::EPSILON * edge.abs()).max(1.0 / 256.0)
         };
-        let middle = line.y + 0.5 * line.height;
-        let y = middle + if up { -distance } else { distance };
         let before = self.marks();
         self.edit.set_caret(layout.offset_at([x, y]), extend);
         let reached = layout.caret(self.edit.caret()).y;
