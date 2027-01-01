@@ -96,8 +96,9 @@ impl GlassTabStrip {
     }
 
     /// Right/Left selects the next or previous tab (both wrap), Home/End the
-    /// first or last, Delete closes the active one. Returns `None` when
-    /// nothing changes.
+    /// first or last, Delete closes the active one. Insert asks for a new tab,
+    /// like the `+` button, and leaves the strip as it is. Returns `None` for
+    /// every other key that changes nothing.
     pub fn on_key(&mut self, key: KeyCode) -> Option<TabStripEvent> {
         let last = self.tab_count - 1;
         let index = match key {
@@ -112,6 +113,7 @@ impl GlassTabStrip {
                     .close_tab(closed)
                     .then_some(TabStripEvent::Closed(closed));
             }
+            KeyCode::Insert => return Some(TabStripEvent::AddRequested),
             _ => return None,
         };
         if index == self.active {
