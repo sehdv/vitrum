@@ -250,6 +250,10 @@ mod selfcheck_soft_seams;
 mod selfcheck_fold_full_presence;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_lens_frost_gate.rs"]
+mod selfcheck_lens_frost_gate;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::blur::BlurPyramid;

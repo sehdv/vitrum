@@ -472,7 +472,8 @@ float3 draw_lens(
         v.normal,
         v.dist,
         v.bevel,
-        frost * 0.18,
+        // A lens in a clear look reads the sharp picture only, at every presence.
+        look_a.x * 0.18 <= 0.01 ? 0.0 : frost * 0.18,
         saturate(refraction * v.refraction),
         saturate(dispersion * 1.25),
         float2(0.0, 0.0),
