@@ -63,7 +63,7 @@ impl GlassMenuBar {
             | PointerEvent::Up { x, y } => [x, y],
             PointerEvent::Leave => {
                 self.pointer = None;
-                if let Some(menu) = self.open_menu() {
+                if let Some(menu) = self.open_menu_mut() {
                     menu.on_pointer(event);
                 }
                 return MenuEvent::Nothing;
@@ -79,7 +79,7 @@ impl GlassMenuBar {
                 // A release that never arrived must not swallow this one.
                 self.click = false;
                 // A menu answers `Closed` to a press outside all its panels.
-                let outside = self.open_menu().map(|menu| menu.on_pointer(event));
+                let outside = self.open_menu_mut().map(|menu| menu.on_pointer(event));
                 match title {
                     _ if outside == Some(MenuEvent::Nothing) => MenuEvent::Nothing,
                     Some(i) if outside.is_none() || self.current != Some(i) => {
@@ -106,7 +106,7 @@ impl GlassMenuBar {
                         self.open(i, within);
                     }
                     _ => {
-                        if let Some(menu) = self.open_menu() {
+                        if let Some(menu) = self.open_menu_mut() {
                             menu.on_pointer(event);
                         }
                     }
@@ -117,7 +117,7 @@ impl GlassMenuBar {
                 if std::mem::take(&mut self.click) && title == self.current {
                     MenuEvent::Nothing
                 } else {
-                    self.open_menu()
+                    self.open_menu_mut()
                         .map_or(MenuEvent::Nothing, |menu| menu.on_pointer(event))
                 }
             }
@@ -159,7 +159,7 @@ impl GlassMenuBar {
             };
             if let Some(i) = neighbour {
                 self.open_on(i, KeyCode::Home, within);
-            } else if let Some(menu) = self.open_menu() {
+            } else if let Some(menu) = self.open_menu_mut() {
                 out = menu.on_key(key);
                 match out {
                     MenuEvent::Activated(_) => self.leave(),
@@ -215,6 +215,18 @@ impl GlassMenuBar {
         self.current.filter(|_| self.open)
     }
 
+    /// Number of titles.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.menus.len()
+    }
+
+    /// Menu of the open title; `None` while closed.
+    #[must_use]
+    pub fn open_menu(&self) -> Option<&GlassMenu> {
+        self.open_index().map(|i| &self.menus[i].2)
+    }
+
     /// Index of the title the bar is on; `None` while the bar is left. Items
     /// are highlighted in [`Self::panels`].
     #[must_use]
@@ -244,7 +256,7 @@ impl GlassMenuBar {
     /// Advances the highlights and submenu delays by `dt_secs`. Returns `true`
     /// while either still needs frames.
     pub fn step(&mut self, dt_secs: f32) -> bool {
-        let menu = self.open_menu().is_some_and(|menu| menu.step(dt_secs));
+        let menu = self.open_menu_mut().is_some_and(|menu| menu.step(dt_secs));
         let sliding = self.highlight.as_mut().is_some_and(|h| h.step(dt_secs));
         menu || sliding
     }
@@ -268,7 +280,7 @@ impl GlassMenuBar {
             .collect()
     }
 
-    fn open_menu(&mut self) -> Option<&mut GlassMenu> {
+    fn open_menu_mut(&mut self) -> Option<&mut GlassMenu> {
         let i = self.open_index()?;
         Some(&mut self.menus[i].2)
     }
@@ -293,7 +305,7 @@ impl GlassMenuBar {
 
     /// Closes the open menu and leaves the bar.
     fn leave(&mut self) {
-        if let Some(menu) = self.open_menu() {
+        if let Some(menu) = self.open_menu_mut() {
             menu.close();
         }
         self.current = None;
