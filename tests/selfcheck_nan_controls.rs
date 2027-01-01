@@ -10,7 +10,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Once;
 
 use vitrum::components::*;
-use vitrum::{DropShadow, GlassShape, KeyCode, LensBank, LensSpec};
+use vitrum::{DropShadow, GlassShape, GpuLens, KeyCode, LensBank, LensSpec};
 
 const G: UiRect = UiRect {
     x: 10.0,
@@ -137,19 +137,24 @@ impl Out {
                 bank.step(dt);
                 let (lenses, count) = bank.pack_gpu();
                 for gpu in &lenses[..count as usize] {
-                    for (field, v) in [
-                        ("rect", gpu.rect),
-                        ("params", gpu.params),
-                        ("tint", gpu.tint),
-                    ] {
-                        if !v.iter().all(|v| v.is_finite()) {
-                            self.fault(format!("non-finite bank {name}.{field}"));
-                        }
-                    }
+                    self.packed(name, gpu);
                 }
             }
         }
         self.bank = live;
+    }
+
+    /// One lens as the GPU would get it.
+    fn packed(&mut self, name: &str, gpu: &GpuLens) {
+        for (field, v) in [
+            ("rect", gpu.rect),
+            ("params", gpu.params),
+            ("tint", gpu.tint),
+        ] {
+            if !v.iter().all(|v| v.is_finite()) {
+                self.fault(format!("non-finite bank {name}.{field}"));
+            }
+        }
     }
 
     fn rect(&mut self, name: &str, r: UiRect) {
@@ -1051,15 +1056,16 @@ fn the_hostile_sweep_reports_what_the_bank_lets_through() {
         LensSpec {
             x: f32::NAN,
             width: f32::INFINITY,
+            tint_rgba: [f32::NAN; 4],
             ..lens
         },
     );
     assert!(o.faults.is_empty(), "{:?}", o.faults);
-    o.lens(
+    o.packed(
         "leak",
-        LensSpec {
-            tint_rgba: [f32::NAN; 4],
-            ..lens
+        &GpuLens {
+            tint: [f32::NAN; 4],
+            ..GpuLens::default()
         },
     );
     o.stored("progress", f32::NAN);
