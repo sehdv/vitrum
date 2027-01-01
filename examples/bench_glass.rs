@@ -1,11 +1,12 @@
 //! Live GPU frame-time benchmark for `vitrum`'s full WGC -> Dual-Kawase blur -> HLSL glass ->
 //! DirectComposition pipeline across `Performance`, `Balanced`, and `Ultra` quality tiers.
+//! An optional first argument names the built-in preset to measure (default: Frosted).
 
 use std::time::{Duration, Instant};
 
 use vitrum::{
     CaptureConfig, GlassOptions, GlassPreset, GlassRenderer, Hwnd, LensSpec, LookParams,
-    QualityTier,
+    PresetRegistry, QualityTier,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -43,11 +44,12 @@ unsafe extern "system" fn wnd_proc(
 
 fn bench_tier(
     renderer: &mut GlassRenderer,
+    look: LookParams,
     tier: QualityTier,
     label: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let options = GlassOptions {
-        look: LookParams::from_preset(GlassPreset::Frosted),
+        look,
         quality: tier,
         ..Default::default()
     };
@@ -79,6 +81,26 @@ fn bench_tier(
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Resolved first, so an unknown name fails before any window or D3D setup.
+    let (name, look) = match std::env::args_os().nth(1) {
+        None => (
+            "Frosted".to_owned(),
+            LookParams::from_preset(GlassPreset::Frosted),
+        ),
+        Some(arg) => {
+            let name = arg.to_string_lossy().trim().to_ascii_lowercase();
+            let registry = PresetRegistry::with_builtins();
+            let Some(look) = registry.get(&name) else {
+                eprintln!(
+                    "unknown preset {arg:?}; valid names: {}",
+                    registry.names().join(", ")
+                );
+                std::process::exit(2);
+            };
+            (name, look)
+        }
+    };
+
     // SAFETY: Enable per-monitor DPI awareness.
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     // SAFETY: Retrieve current process module handle.
@@ -127,11 +149,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = renderer.render_frame(Some(Duration::from_secs(2)))?;
 
     println!(
-        "Vitrum 1280x720 Frosted + 2 Lenses Benchmark (mode={:?}, attach={attach_ms:.1} ms):",
+        "Vitrum 1280x720 {name} + 2 Lenses Benchmark (mode={:?}, attach={attach_ms:.1} ms):",
         renderer.mode()
     );
-    bench_tier(&mut renderer, QualityTier::Performance, "Performance")?;
-    bench_tier(&mut renderer, QualityTier::Balanced, "Balanced")?;
-    bench_tier(&mut renderer, QualityTier::Ultra, "Ultra")?;
+    bench_tier(&mut renderer, look, QualityTier::Performance, "Performance")?;
+    bench_tier(&mut renderer, look, QualityTier::Balanced, "Balanced")?;
+    bench_tier(&mut renderer, look, QualityTier::Ultra, "Ultra")?;
     Ok(())
 }

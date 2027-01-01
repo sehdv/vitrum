@@ -227,7 +227,12 @@ fn a_real_capture_loses_no_paint_without_saying_so() {
         Err(err) => return skip(&format!("no captured frame: {err}")),
     };
     // Asked of Windows itself: a fault in our own reading of the list must not skip the test.
-    if held._frame.DirtyRegions().is_err() {
+    let areas = held
+        ._frame
+        .as_ref()
+        .expect("a captured frame")
+        .DirtyRegions();
+    if areas.is_err() {
         return skip("this Windows reports no changed areas");
     }
     let take = || capture.try_latest_frame().expect("drain");

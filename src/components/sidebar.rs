@@ -2,6 +2,7 @@
 //! spring-animated hover-to-expand width transitions.
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -64,6 +65,19 @@ impl GlassSidebar {
         self.set_mode(next);
     }
 
+    /// Enter or Space toggles. Right expands one step and Left collapses to `Compact`;
+    /// only the application hides the sidebar.
+    pub fn on_key(&mut self, key: KeyCode) {
+        match (key, self.mode) {
+            (KeyCode::Enter | KeyCode::Space, _) => self.toggle(),
+            (KeyCode::Right, SidebarMode::Hidden) | (KeyCode::Left, SidebarMode::Expanded) => {
+                self.set_mode(SidebarMode::Compact);
+            }
+            (KeyCode::Right, SidebarMode::Compact) => self.set_mode(SidebarMode::Expanded),
+            _ => {}
+        }
+    }
+
     /// Processes pointer hover to temporarily expand a `Compact` sidebar while hovered.
     pub fn on_pointer(&mut self, event: PointerEvent) {
         if self.mode != SidebarMode::Compact {
@@ -96,6 +110,18 @@ impl GlassSidebar {
     /// Advances the width spring by `dt_secs`. Returns `true` while animating.
     pub fn step(&mut self, dt_secs: f32) -> bool {
         self.width.step(dt_secs)
+    }
+
+    /// Returns the persistent [`SidebarMode`].
+    #[must_use]
+    pub fn mode(&self) -> SidebarMode {
+        self.mode
+    }
+
+    /// Returns `true` while the pointer holds a `Compact` rail expanded.
+    #[must_use]
+    pub fn is_hover_expanded(&self) -> bool {
+        self.hover_expanded
     }
 
     /// Returns the current animated width in pixels.

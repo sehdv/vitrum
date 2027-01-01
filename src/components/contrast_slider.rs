@@ -1,5 +1,6 @@
 //! Liquid glass contrast/opacity slider with continuous drag, scroll, and clickable preset stops.
 
+use crate::KeyCode;
 use crate::components::{PointerEvent, UiRect, finite_or};
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
@@ -82,6 +83,36 @@ impl GlassContrastSlider {
                 None
             }
         }
+    }
+
+    /// Processes a key: arrows step by 0.01, page keys by 0.1, `Home` and `End`
+    /// jump to the ends, `1` to `9` pick that preset. Returns `Some(new_value)`
+    /// whenever the value changes.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<f32> {
+        let before = self.value;
+        let step = match key {
+            KeyCode::Right | KeyCode::Up => 0.01,
+            KeyCode::Left | KeyCode::Down => -0.01,
+            KeyCode::PageUp => 0.1,
+            KeyCode::PageDown => -0.1,
+            KeyCode::Home => -1.0,
+            KeyCode::End => 1.0,
+            KeyCode::Char(c @ '1'..='9') => {
+                self.select_preset(c as usize - '1' as usize);
+                return (self.value != before).then_some(self.value);
+            }
+            _ => return None,
+        };
+        // Summed steps miss the ends by rounding; snap within 1e-4.
+        let next = before + step;
+        self.set_value(if next < 1e-4 {
+            0.0
+        } else if next > 1.0 - 1e-4 {
+            1.0
+        } else {
+            next
+        });
+        (self.value != before).then_some(self.value)
     }
 
     /// Adjusts the slider value on scroll wheel input.

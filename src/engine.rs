@@ -7,7 +7,12 @@ use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::backdrop::{BackdropArea, BackdropImage};
+use crate::dpi::window_scale_factor;
+use crate::effects::GlassEffects;
+use crate::glass_shader::GlassOutline;
 use crate::lens::{LensSpec, MAX_LENSES};
+use crate::liquid::LiquidParams;
 use crate::look::{GlassPreset, LookParams};
 use crate::luma::{BackdropReading, BackdropTracker};
 use crate::metrics::{GlassMetrics, MetricsCollector, WindowStatus};
@@ -15,10 +20,17 @@ use crate::monitor::{MonitorTracker, query_window_monitor};
 use crate::power::{PowerPolicy, PowerSource, query_power_source};
 use crate::recovery::{RecoveryBackoff, detect_sleep_resume, is_recoverable_error};
 use crate::renderer::{GlassOptions, GlassRenderer};
+use crate::system_prefs::{
+    SystemGlassPrefs, effective_look_for_prefs, query_system_glass_prefs, query_window_rgb,
+    query_window_text_rgb, solid_backdrop_for_prefs,
+};
 use crate::transition::LookTransition;
 use crate::types::{CaptureConfig, CaptureError, CaptureMode, Hwnd};
 use crate::vibrancy::apply_vibrancy;
 use crate::visibility::inspect_window_visibility;
+
+/// A picture and where it lies: what a window shows in place of the screen.
+type Picture = (BackdropImage, BackdropArea);
 
 /// How long a renderer may go without a captured frame before it is rebuilt.
 const FIRST_FRAME_LIMIT: Duration = Duration::from_secs(3);
@@ -33,10 +45,17 @@ enum EngineCmd {
         hwnd: Hwnd,
         options: GlassOptions,
     },
+    AttachImage {
+        hwnd: Hwnd,
+        picture: Picture,
+        options: GlassOptions,
+    },
+    SetFallbackImage(Option<BackdropImage>),
     Detach(Hwnd),
     SetGlobalLook(LookParams),
     TransitionGlobalLook(LookParams),
     SetVibrancy(f32),
+    SetFollowSystemPrefs(bool),
     SetWindowOptions {
         hwnd: Hwnd,
         options: GlassOptions,
@@ -55,6 +74,14 @@ enum EngineCmd {
         hwnd: Hwnd,
         cursor_px: Option<[f32; 2]>,
     },
+    SetLiquid {
+        hwnd: Hwnd,
+        liquid: LiquidParams,
+    },
+    SetEffects {
+        hwnd: Hwnd,
+        effects: GlassEffects,
+    },
     Shutdown,
 }
 
@@ -63,6 +90,79 @@ struct SharedSnapshot {
     metrics: GlassMetrics,
     statuses: HashMap<Hwnd, WindowStatus>,
     readings: HashMap<Hwnd, BackdropReading>,
+    prefs: SystemGlassPrefs,
+    /// Shown on a window that cannot be captured. Set and read by the worker.
+    fallback: Option<BackdropImage>,
+}
+
+/// What turns a wished look into the look of a renderer.
+#[derive(Debug, Clone, Copy)]
+struct Looks {
+    vibrancy: f32,
+    follow: bool,
+    prefs: SystemGlassPrefs,
+    window_rgb: [f32; 3],
+    text_rgb: [f32; 3],
+}
+
+impl Looks {
+    /// The look for a renderer, and the flat colour it shows in place of the screen.
+    fn adapt(
+        &self,
+        wished: LookParams,
+        reading: BackdropReading,
+    ) -> (LookParams, Option<[f32; 3]>) {
+        let solid = self
+            .follow
+            .then(|| solid_backdrop_for_prefs(wished, self.prefs, self.window_rgb))
+            .flatten();
+        let look = if solid.is_some() {
+            effective_look_for_prefs(wished, self.prefs)
+        } else {
+            apply_vibrancy(wished, reading, self.vibrancy)
+        };
+        (look, solid)
+    }
+
+    /// The line along the edge of a pane on a window of this scale: two logical
+    /// pixels of the window text colour in high contrast, else none.
+    fn outline(&self, scale: f32) -> GlassOutline {
+        if self.follow && self.prefs.high_contrast {
+            GlassOutline::new(self.text_rgb, 2.0 * scale)
+        } else {
+            GlassOutline::default()
+        }
+    }
+
+    /// Following the settings while animations are off: only end states are shown.
+    fn still(&self) -> bool {
+        self.follow && !self.prefs.animations_enabled
+    }
+
+    /// The effects a renderer gets for the wished ones: while still, film, water
+    /// light and grain do not move.
+    fn effects(&self, wished: GlassEffects) -> GlassEffects {
+        if self.still() {
+            GlassEffects {
+                speed: 0.0,
+                grain_motion: false,
+                ..wished
+            }
+        } else {
+            wished
+        }
+    }
+
+    /// Takes newly read settings and tells whether the looks must be sent again.
+    fn refresh(&mut self, prefs: SystemGlassPrefs, window_rgb: [f32; 3]) -> bool {
+        let changed = (self.prefs, self.window_rgb) != (prefs, window_rgb);
+        (self.prefs, self.window_rgb) = (prefs, window_rgb);
+        changed && self.follow
+    }
+}
+
+fn read_due(since_last_read: Duration, attached: bool) -> bool {
+    attached && since_last_read >= Duration::from_secs(1)
 }
 
 /// Top-level thread-safe Vitrum glass engine managing one or more attached windows.
@@ -83,12 +183,23 @@ impl GlassEngine {
     #[must_use]
     pub fn start(policy: PowerPolicy) -> Self {
         let (tx, rx) = mpsc::channel();
-        let shared = Arc::new(RwLock::new(SharedSnapshot::default()));
+        // Read before the worker runs, so that the first frame is already right.
+        let looks = Looks {
+            vibrancy: 0.0,
+            follow: true,
+            prefs: query_system_glass_prefs(),
+            window_rgb: query_window_rgb(),
+            text_rgb: query_window_text_rgb(),
+        };
+        let shared = Arc::new(RwLock::new(SharedSnapshot {
+            prefs: looks.prefs,
+            ..Default::default()
+        }));
         let shared_worker = Arc::clone(&shared);
 
         let worker = thread::Builder::new()
             .name("vitrum-engine".to_string())
-            .spawn(move || run_worker(rx, shared_worker, policy))
+            .spawn(move || run_worker(rx, shared_worker, policy, looks))
             .expect("spawn vitrum-engine worker thread");
 
         Self {
@@ -101,6 +212,32 @@ impl GlassEngine {
     /// Attaches live liquid/frosted glass behind `hwnd`.
     pub fn attach(&self, hwnd: Hwnd, options: GlassOptions) {
         let _ = self.tx.send(EngineCmd::Attach { hwnd, options });
+    }
+
+    /// Attaches glass to `hwnd` over a picture instead of the screen; nothing is
+    /// captured. The window keeps the picture until it is attached again or
+    /// detached.
+    pub fn attach_image(
+        &self,
+        hwnd: Hwnd,
+        image: BackdropImage,
+        area: BackdropArea,
+        options: GlassOptions,
+    ) {
+        let _ = self.tx.send(EngineCmd::AttachImage {
+            hwnd,
+            picture: (image, area),
+            options,
+        });
+    }
+
+    /// Sets the picture shown, covering the window, when a window cannot be
+    /// captured for good; `None` removes it. A window already on a picture keeps
+    /// it. A window whose status is [`WindowStatus::Fallback`] gets a picture set
+    /// later only when attached again; one still being retried (hidden when
+    /// attached, or lost later) gets it at its next retry.
+    pub fn set_fallback_image(&self, image: Option<BackdropImage>) {
+        let _ = self.tx.send(EngineCmd::SetFallbackImage(image));
     }
 
     /// Detaches glass from `hwnd` and releases its DirectComposition lower target.
@@ -133,6 +270,24 @@ impl GlassEngine {
         let _ = self.tx.send(EngineCmd::SetVibrancy(strength));
     }
 
+    /// Sets whether the panes follow the Windows high contrast, transparency and
+    /// animation settings. On from the start.
+    ///
+    /// While the panes follow and animations are off, look, lens and liquid
+    /// changes show their end state in the next frame, and the window's effects,
+    /// moving grain included, stand still. Springs that components of the app run
+    /// themselves are the app's own.
+    pub fn set_follow_system_prefs(&self, follow: bool) {
+        let _ = self.tx.send(EngineCmd::SetFollowSystemPrefs(follow));
+    }
+
+    /// Returns the display settings as last read. They are read at start, then
+    /// once a second while a window is attached.
+    #[must_use]
+    pub fn system_prefs(&self) -> SystemGlassPrefs {
+        self.shared.read().map(|s| s.prefs).unwrap_or_default()
+    }
+
     /// Updates full [`GlassOptions`] for a specific attached window.
     pub fn set_window_options(&self, hwnd: Hwnd, options: GlassOptions) {
         let _ = self.tx.send(EngineCmd::SetWindowOptions { hwnd, options });
@@ -151,6 +306,16 @@ impl GlassEngine {
     /// Updates window-local cursor coordinates (in physical pixels) for interactive rim sheen.
     pub fn set_cursor(&self, hwnd: Hwnd, cursor_px: Option<[f32; 2]>) {
         let _ = self.tx.send(EngineCmd::SetCursor { hwnd, cursor_px });
+    }
+
+    /// Sets the liquid glass values of `hwnd`, kept until it is detached.
+    pub fn set_liquid(&self, hwnd: Hwnd, liquid: LiquidParams) {
+        let _ = self.tx.send(EngineCmd::SetLiquid { hwnd, liquid });
+    }
+
+    /// Sets the effects of `hwnd`, kept until it is detached.
+    pub fn set_effects(&self, hwnd: Hwnd, effects: GlassEffects) {
+        let _ = self.tx.send(EngineCmd::SetEffects { hwnd, effects });
     }
 
     /// Returns the latest smoothed backdrop reading (luminance, dominant RGB, light/dark UI hint).
@@ -191,6 +356,10 @@ impl Drop for GlassEngine {
 struct ManagedWindow {
     renderer: Option<GlassRenderer>,
     options: GlassOptions,
+    liquid: LiquidParams,
+    effects: GlassEffects,
+    /// The picture every renderer of this window is built over; `None`: the screen.
+    source: Option<Picture>,
     /// The wanted lens of every slot, kept for the renderers still to come.
     lenses: [Option<LensSpec>; MAX_LENSES],
     tracker: BackdropTracker,
@@ -205,6 +374,12 @@ struct ManagedWindow {
     sampling: SampleRule,
     last_pacing: Option<Duration>,
     was_rendered: bool,
+    /// Every look handed on by `send_look`: the renderer has no getters.
+    #[cfg(test)]
+    sent: Vec<(LookParams, Option<[f32; 3]>)>,
+    /// Every effects value handed on by `send_effects`.
+    #[cfg(test)]
+    sent_effects: Vec<GlassEffects>,
 }
 
 /// Time without a drawn frame after which drawing counts as stopped.
@@ -249,7 +424,7 @@ fn vibrant_look(
 }
 
 /// Reads the 64-byte backdrop sample and applies it to the tracker and the renderer.
-fn sample_backdrop(win: &mut ManagedWindow, vibrancy_strength: f32) {
+fn sample_backdrop(win: &mut ManagedWindow, looks: &Looks) {
     let Some(sample) = win
         .renderer
         .as_ref()
@@ -262,8 +437,71 @@ fn sample_backdrop(win: &mut ManagedWindow, vibrancy_strength: f32) {
     let reading = win.tracker.ingest_bgra(&sample);
     if let Some(renderer) = win.renderer.as_mut() {
         renderer.set_backdrop_luma(reading.luma);
-        if let Some(look) = vibrant_look(win.options.look, previous, reading, vibrancy_strength) {
-            renderer.set_look(look);
+    }
+    if vibrant_look(win.options.look, previous, reading, looks.vibrancy).is_some() {
+        send_look(win, looks);
+    }
+}
+
+/// Hands the window's wished effects, adapted, to its renderer.
+fn send_effects(win: &mut ManagedWindow, looks: &Looks) {
+    let effects = looks.effects(win.effects);
+    #[cfg(test)]
+    win.sent_effects.push(effects);
+    if let Some(renderer) = win.renderer.as_mut() {
+        renderer.set_effects(effects);
+    }
+}
+
+/// Hands the window's wished look and effects, adapted, to its renderer.
+fn send_look(win: &mut ManagedWindow, looks: &Looks) {
+    let (look, solid) = looks.adapt(win.options.look, win.tracker.reading());
+    #[cfg(test)]
+    win.sent.push((look, solid));
+    if let Some(renderer) = win.renderer.as_mut() {
+        renderer.set_look(look);
+        renderer.set_solid_backdrop(solid);
+    }
+    send_effects(win, looks);
+}
+
+fn refresh_looks(
+    windows: &mut HashMap<Hwnd, ManagedWindow>,
+    looks: &mut Looks,
+    prefs: SystemGlassPrefs,
+    window_rgb: [f32; 3],
+) {
+    if looks.refresh(prefs, window_rgb) {
+        windows.values_mut().for_each(|win| send_look(win, looks));
+    }
+}
+
+/// Moves the look transition on by `dt` seconds. While still, it and the lens and
+/// presence movements jump to their end. Runs after the commands, before the frames.
+fn step_motion(
+    windows: &mut HashMap<Hwnd, ManagedWindow>,
+    global_look: &mut Option<LookParams>,
+    look_transition: &mut LookTransition,
+    looks: &Looks,
+    dt: f32,
+) {
+    let still = looks.still();
+    if look_transition.is_active() {
+        if still {
+            while look_transition.step(1.0) {}
+        } else {
+            look_transition.step(dt);
+        }
+        let cur_look = look_transition.current();
+        *global_look = Some(cur_look);
+        for win in windows.values_mut() {
+            win.options.look = cur_look;
+            send_look(win, looks);
+        }
+    }
+    if still {
+        for renderer in windows.values_mut().filter_map(|w| w.renderer.as_mut()) {
+            renderer.finish_motion();
         }
     }
 }
@@ -277,32 +515,20 @@ fn failed_status(err: &CaptureError) -> WindowStatus {
     }
 }
 
-/// A renderer that has its window's lenses before it draws a first frame.
-fn new_renderer(
-    hwnd: Hwnd,
-    options: GlassOptions,
-    lenses: &[Option<LensSpec>; MAX_LENSES],
-) -> Result<GlassRenderer, CaptureError> {
-    #[cfg(test)]
-    if let Some(err) = selfcheck_retry_attach::refuse(hwnd) {
-        return Err(err);
-    }
-    let mut renderer = GlassRenderer::attach(hwnd, CaptureConfig::default(), options)?;
-    for (slot, spec) in lenses.iter().enumerate() {
-        renderer.set_lens_snapped(slot, *spec);
-    }
-    Ok(renderer)
-}
-
-fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, policy: PowerPolicy) {
+fn run_worker(
+    rx: Receiver<EngineCmd>,
+    shared: Arc<RwLock<SharedSnapshot>>,
+    policy: PowerPolicy,
+    mut looks: Looks,
+) {
     let mut windows: HashMap<Hwnd, ManagedWindow> = HashMap::new();
     let mut global_look: Option<LookParams> = None;
     let mut look_transition = LookTransition::new(LookParams::default());
-    let mut vibrancy_strength: f32 = 0.0;
     let mut metrics = MetricsCollector::default();
     let mut power = query_power_source();
     let mut last_power_check = Instant::now();
     let mut last_step = Instant::now();
+    let mut last_prefs_read = Instant::now();
 
     loop {
         let sleep_dur = compute_worker_sleep(&windows, look_transition.is_active(), policy, power);
@@ -314,7 +540,7 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                     &mut windows,
                     &mut global_look,
                     &mut look_transition,
-                    &mut vibrancy_strength,
+                    &mut looks,
                     &shared,
                 ) {
                     break;
@@ -325,7 +551,7 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                         &mut windows,
                         &mut global_look,
                         &mut look_transition,
-                        &mut vibrancy_strength,
+                        &mut looks,
                         &shared,
                     ) {
                         return;
@@ -350,20 +576,28 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
             }
         }
 
+        // After the commands and before the frames: a window attached after a
+        // long idle gets fresh settings before its first frame.
+        if read_due(last_prefs_read.elapsed(), !windows.is_empty()) {
+            last_prefs_read = Instant::now();
+            let prefs = query_system_glass_prefs();
+            if let Ok(mut snap) = shared.write() {
+                snap.prefs = prefs;
+            }
+            refresh_looks(&mut windows, &mut looks, prefs, query_window_rgb());
+            // No look to send again: the outline is handed on before every frame.
+            looks.text_rgb = query_window_text_rgb();
+        }
+
         let dt = last_step.elapsed().as_secs_f32();
         last_step = Instant::now();
-        if look_transition.is_active() {
-            look_transition.step(dt);
-            let cur_look = look_transition.current();
-            global_look = Some(cur_look);
-            for win in windows.values_mut() {
-                win.options.look = cur_look;
-                let effective = apply_vibrancy(cur_look, win.tracker.reading(), vibrancy_strength);
-                if let Some(renderer) = win.renderer.as_mut() {
-                    renderer.set_look(effective);
-                }
-            }
-        }
+        step_motion(
+            &mut windows,
+            &mut global_look,
+            &mut look_transition,
+            &looks,
+            dt,
+        );
 
         if last_power_check.elapsed() >= Duration::from_secs(2) {
             power = query_power_source();
@@ -407,7 +641,16 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
             {
                 // Drop the existing DirectComposition lower target before re-attaching.
                 win.renderer = None;
-                match new_renderer(hwnd, win.options, &win.lenses) {
+                match attach_renderer(
+                    hwnd,
+                    win.options,
+                    win.liquid,
+                    win.effects,
+                    &looks,
+                    &mut win.source,
+                    fallback_image(&shared),
+                    &win.lenses,
+                ) {
                     Ok(reattached) => {
                         win.renderer = Some(reattached);
                         win.waiting_since = None;
@@ -432,7 +675,16 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                 }
                 // Drop any previous renderer so its DirectComposition target is freed first.
                 win.renderer = None;
-                match new_renderer(hwnd, win.options, &win.lenses) {
+                match attach_renderer(
+                    hwnd,
+                    win.options,
+                    win.liquid,
+                    win.effects,
+                    &looks,
+                    &mut win.source,
+                    fallback_image(&shared),
+                    &win.lenses,
+                ) {
                     Ok(reattached) => {
                         #[cfg(test)]
                         tests::count_rebuild(hwnd);
@@ -472,6 +724,11 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
             if win.renderer.is_none() {
                 metrics.record_skipped();
                 continue;
+            }
+            // Every time, so that a new renderer and a new scale, colour or setting
+            // all get it; an unchanged outline does nothing.
+            if let Some(renderer) = win.renderer.as_mut() {
+                renderer.set_outline(looks.outline(window_scale_factor(hwnd)));
             }
             active_mode = active_mode.or_else(|| win.renderer.as_ref().map(GlassRenderer::mode));
             let animating = win
@@ -523,7 +780,7 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                     active_mode = win.renderer.as_ref().map(GlassRenderer::mode);
 
                     if win.sampling.drawn(win.frame_counter) {
-                        sample_backdrop(win, vibrancy_strength);
+                        sample_backdrop(win, &looks);
                     }
                 }
                 Ok(false) => {
@@ -531,7 +788,7 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
                     active_mode = win.renderer.as_ref().map(GlassRenderer::mode);
                     metrics.record_skipped();
                     if win.sampling.idle(win.last_render.elapsed()) {
-                        sample_backdrop(win, vibrancy_strength);
+                        sample_backdrop(win, &looks);
                     }
                 }
                 // No frame yet: keep the renderer and ask again next turn.
@@ -566,18 +823,115 @@ fn run_worker(rx: Receiver<EngineCmd>, shared: Arc<RwLock<SharedSnapshot>>, poli
     }
 }
 
+/// The options and solid colour a new renderer starts with. No frame has been
+/// sampled for it yet, so vibrancy waits for the first sample.
+fn creation_look(options: GlassOptions, looks: &Looks) -> (GlassOptions, Option<[f32; 3]>) {
+    let looks = Looks {
+        vibrancy: 0.0,
+        ..*looks
+    };
+    let (look, solid) = looks.adapt(options.look, BackdropReading::default());
+    (GlassOptions { look, ..options }, solid)
+}
+
+fn fallback_image(shared: &RwLock<SharedSnapshot>) -> Option<BackdropImage> {
+    shared.read().ok().and_then(|s| s.fallback.clone())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to make every capture on its thread fail.
+    static CAPTURE_FAILS: std::cell::Cell<Option<fn() -> CaptureError>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn attach_capture(hwnd: Hwnd, options: GlassOptions) -> Result<GlassRenderer, CaptureError> {
+    #[cfg(test)]
+    if let Some(failure) = CAPTURE_FAILS.get() {
+        return Err(failure());
+    }
+    GlassRenderer::attach(hwnd, CaptureConfig::default(), options)
+}
+
+/// The one way to build a window's renderer, so that none starts without its liquid values,
+/// lenses, effects or adapted look. Over `source` if the window has one, else over the screen.
+/// When that fails for good, `fallback` becomes the window's source.
+fn attach_renderer(
+    hwnd: Hwnd,
+    options: GlassOptions,
+    liquid: LiquidParams,
+    effects: GlassEffects,
+    looks: &Looks,
+    source: &mut Option<Picture>,
+    fallback: Option<BackdropImage>,
+    lenses: &[Option<LensSpec>; MAX_LENSES],
+) -> Result<GlassRenderer, CaptureError> {
+    #[cfg(test)]
+    if let Some(err) = selfcheck_retry_attach::refuse(hwnd) {
+        return Err(err);
+    }
+    let (options, solid) = creation_look(options, looks);
+    let over = |(image, area): &Picture| GlassRenderer::attach_image(hwnd, image, *area, options);
+    let mut renderer = match source {
+        Some(picture) => over(picture)?,
+        None => match attach_capture(hwnd, options) {
+            Ok(renderer) => renderer,
+            Err(err) => {
+                let Some(image) = fallback.filter(|_| {
+                    !is_recoverable_error(&err)
+                        && inspect_window_visibility(hwnd)
+                            != crate::visibility::WindowVisibility::Destroyed
+                }) else {
+                    return Err(err);
+                };
+                log::warn!("vitrum cannot capture {hwnd:?}, showing the fallback: {err}");
+                let picture = (image, BackdropArea::Window);
+                let renderer = over(&picture)?;
+                *source = Some(picture);
+                renderer
+            }
+        },
+    };
+    renderer.set_solid_backdrop(solid);
+    renderer.set_liquid(liquid);
+    renderer.set_effects(looks.effects(effects));
+    for (slot, spec) in lenses.iter().enumerate() {
+        renderer.set_lens_snapped(slot, *spec);
+    }
+    Ok(renderer)
+}
+
 fn handle_cmd(
     cmd: EngineCmd,
     windows: &mut HashMap<Hwnd, ManagedWindow>,
     global_look: &mut Option<LookParams>,
     look_transition: &mut LookTransition,
-    vibrancy_strength: &mut f32,
+    looks: &mut Looks,
     shared: &Arc<RwLock<SharedSnapshot>>,
 ) -> bool {
+    // An attach over a picture differs only in the source the window starts with.
+    let (cmd, mut source) = match cmd {
+        EngineCmd::AttachImage {
+            hwnd,
+            picture,
+            options,
+        } => (EngineCmd::Attach { hwnd, options }, Some(picture)),
+        cmd => (cmd, None),
+    };
     match cmd {
+        // Turned into `Attach` above.
+        EngineCmd::AttachImage { .. } => true,
+        EngineCmd::SetFallbackImage(image) => {
+            if let Ok(mut snap) = shared.write() {
+                snap.fallback = image;
+            }
+            true
+        }
         EngineCmd::Attach { hwnd, mut options } => {
             // Drop any existing GlassRenderer (and its DirectComposition lower target) first.
-            windows.remove(&hwnd);
+            let (liquid, effects) = windows
+                .remove(&hwnd)
+                .map_or_else(Default::default, |w| (w.liquid, w.effects));
             if let Some(look) = *global_look {
                 options.look = look;
             }
@@ -590,6 +944,9 @@ fn handle_cmd(
                     ManagedWindow {
                         renderer: None,
                         options,
+                        liquid,
+                        effects,
+                        source,
                         lenses: [None; MAX_LENSES],
                         tracker: BackdropTracker::default(),
                         monitor: MonitorTracker::new(query_window_monitor(hwnd)),
@@ -602,17 +959,34 @@ fn handle_cmd(
                         sampling: SampleRule::default(),
                         last_pacing: None,
                         was_rendered: false,
+                        #[cfg(test)]
+                        sent: Vec::new(),
+                        #[cfg(test)]
+                        sent_effects: Vec::new(),
                     },
                 );
                 return true;
             }
-            match new_renderer(hwnd, options, &[None; MAX_LENSES]) {
+            let fallback = fallback_image(shared);
+            match attach_renderer(
+                hwnd,
+                options,
+                liquid,
+                effects,
+                looks,
+                &mut source,
+                fallback,
+                &[None; MAX_LENSES],
+            ) {
                 Ok(renderer) => {
                     windows.insert(
                         hwnd,
                         ManagedWindow {
                             renderer: Some(renderer),
                             options,
+                            liquid,
+                            effects,
+                            source,
                             lenses: [None; MAX_LENSES],
                             tracker: BackdropTracker::default(),
                             monitor: MonitorTracker::new(query_window_monitor(hwnd)),
@@ -625,6 +999,10 @@ fn handle_cmd(
                             sampling: SampleRule::default(),
                             last_pacing: None,
                             was_rendered: true,
+                            #[cfg(test)]
+                            sent: Vec::new(),
+                            #[cfg(test)]
+                            sent_effects: Vec::new(),
                         },
                     );
                 }
@@ -640,6 +1018,9 @@ fn handle_cmd(
                             ManagedWindow {
                                 renderer: None,
                                 options,
+                                liquid,
+                                effects,
+                                source,
                                 lenses: [None; MAX_LENSES],
                                 tracker: BackdropTracker::default(),
                                 monitor: MonitorTracker::new(query_window_monitor(hwnd)),
@@ -652,6 +1033,10 @@ fn handle_cmd(
                                 sampling: SampleRule::default(),
                                 last_pacing: None,
                                 was_rendered: false,
+                                #[cfg(test)]
+                                sent: Vec::new(),
+                                #[cfg(test)]
+                                sent_effects: Vec::new(),
                             },
                         );
                     } else if let Ok(mut snap) = shared.write() {
@@ -674,10 +1059,7 @@ fn handle_cmd(
             *look_transition = LookTransition::new(look);
             for win in windows.values_mut() {
                 win.options.look = look;
-                let effective = apply_vibrancy(look, win.tracker.reading(), *vibrancy_strength);
-                if let Some(renderer) = win.renderer.as_mut() {
-                    renderer.set_look(effective);
-                }
+                send_look(win, looks);
             }
             true
         }
@@ -689,30 +1071,29 @@ fn handle_cmd(
             true
         }
         EngineCmd::SetVibrancy(strength) => {
-            *vibrancy_strength = if strength.is_finite() {
+            looks.vibrancy = if strength.is_finite() {
                 strength.clamp(0.0, 1.0)
             } else {
                 0.0
             };
-            for win in windows.values_mut() {
-                let effective =
-                    apply_vibrancy(win.options.look, win.tracker.reading(), *vibrancy_strength);
-                if let Some(renderer) = win.renderer.as_mut() {
-                    renderer.set_look(effective);
-                }
+            windows.values_mut().for_each(|win| send_look(win, looks));
+            true
+        }
+        EngineCmd::SetFollowSystemPrefs(follow) => {
+            if looks.follow != follow {
+                looks.follow = follow;
+                windows.values_mut().for_each(|win| send_look(win, looks));
             }
             true
         }
         EngineCmd::SetWindowOptions { hwnd, options } => {
             if let Some(win) = windows.get_mut(&hwnd) {
                 win.options = options;
-                let effective =
-                    apply_vibrancy(options.look, win.tracker.reading(), *vibrancy_strength);
-                let mut opts = options;
-                opts.look = effective;
+                let (look, _) = looks.adapt(options.look, win.tracker.reading());
                 if let Some(renderer) = win.renderer.as_mut() {
-                    renderer.set_options(opts);
+                    renderer.set_options(GlassOptions { look, ..options });
                 }
+                send_look(win, looks);
             }
             true
         }
@@ -743,6 +1124,22 @@ fn handle_cmd(
                 && let Some(renderer) = win.renderer.as_mut()
             {
                 renderer.set_cursor(cursor_px);
+            }
+            true
+        }
+        EngineCmd::SetLiquid { hwnd, liquid } => {
+            if let Some(win) = windows.get_mut(&hwnd) {
+                win.liquid = liquid;
+                if let Some(renderer) = win.renderer.as_mut() {
+                    renderer.set_liquid(liquid);
+                }
+            }
+            true
+        }
+        EngineCmd::SetEffects { hwnd, effects } => {
+            if let Some(win) = windows.get_mut(&hwnd) {
+                win.effects = effects;
+                send_effects(win, looks);
             }
             true
         }
@@ -798,8 +1195,32 @@ fn publish_snapshot(
 mod engine_window;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_follow_prefs.rs"]
+mod selfcheck_follow_prefs;
+
+#[cfg(test)]
 #[path = "selfcheck_last_reading.rs"]
 mod selfcheck_last_reading;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_high_contrast.rs"]
+mod selfcheck_high_contrast;
+
+#[cfg(test)]
+#[path = "tests/engine_still.rs"]
+mod still;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_still.rs"]
+mod selfcheck_still;
+
+#[cfg(test)]
+#[path = "tests/fallback_image.rs"]
+mod fallback_image_tests;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_fallback_image.rs"]
+mod selfcheck_fallback_image;
 
 #[cfg(test)]
 #[path = "tests/engine.rs"]
@@ -816,3 +1237,7 @@ mod selfcheck_keep_lenses;
 #[cfg(test)]
 #[path = "tests/selfcheck_retry_attach.rs"]
 mod selfcheck_retry_attach;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_still_effects.rs"]
+mod selfcheck_still_effects;

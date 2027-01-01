@@ -1,0 +1,13 @@
+# Used by tests/selfcheck_bindings.rs to make include/vitrum.h.
+language = "C"
+include_guard = "VITRUM_H"
+cpp_compat = true
+autogen_warning = "/* Made from the source by tests/selfcheck_bindings.rs. Do not edit. */"
+
+[export]
+# No function signature uses these; struct fields hold them as u32.
+include = ["VitrumTone", "VitrumPattern", "VitrumShapeKind", "VitrumQuality"]
+
+[enum]
+rename_variants = "ScreamingSnakeCase"
+prefix_with_name = true

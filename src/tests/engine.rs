@@ -32,7 +32,13 @@ pub(super) fn handle(
     vibrancy: &mut f32,
     shared: &Arc<RwLock<SharedSnapshot>>,
 ) -> bool {
-    handle_cmd(cmd, windows, global_look, transition, vibrancy, shared)
+    let mut looks = Looks {
+        vibrancy: *vibrancy,
+        ..settings()
+    };
+    let goes_on = handle_cmd(cmd, windows, global_look, transition, &mut looks, shared);
+    *vibrancy = looks.vibrancy;
+    goes_on
 }
 
 /// The renderer the worker makes for a window that keeps `lenses`.
@@ -41,7 +47,16 @@ pub(super) fn renderer_with(
     options: GlassOptions,
     lenses: &Lenses,
 ) -> Result<GlassRenderer, CaptureError> {
-    new_renderer(hwnd, options, lenses)
+    attach_renderer(
+        hwnd,
+        options,
+        LiquidParams::default(),
+        GlassEffects::default(),
+        &settings(),
+        &mut None,
+        None,
+        lenses,
+    )
 }
 
 /// The window whose next drawn frame is probed, and the lenses it must hold.
@@ -161,7 +176,7 @@ fn lenses_are_recorded_for_the_attached_window_only() {
     let mut vibrancy = 0.0;
     let shared = Arc::new(RwLock::new(SharedSnapshot::default()));
     let mut send = |windows: &mut HashMap<Hwnd, ManagedWindow>, cmd| {
-        handle_cmd(
+        handle(
             cmd,
             windows,
             &mut global_look,
@@ -524,7 +539,7 @@ fn engine_reattach_drops_existing_dcomp_target_before_creating_new_one() {
     let mut windows = HashMap::new();
     let mut global_look = None;
     let mut look_transition = LookTransition::new(LookParams::default());
-    let mut vibrancy = 0.0;
+    let mut looks = settings();
     let shared = Arc::new(RwLock::new(SharedSnapshot::default()));
 
     let opts_liquid = GlassOptions {
@@ -539,7 +554,7 @@ fn engine_reattach_drops_existing_dcomp_target_before_creating_new_one() {
         &mut windows,
         &mut global_look,
         &mut look_transition,
-        &mut vibrancy,
+        &mut looks,
         &shared,
     );
 
@@ -560,7 +575,7 @@ fn engine_reattach_drops_existing_dcomp_target_before_creating_new_one() {
         &mut windows,
         &mut global_look,
         &mut look_transition,
-        &mut vibrancy,
+        &mut looks,
         &shared,
     );
 
@@ -645,7 +660,7 @@ fn hidden_window_attach_is_deferred_until_shown() {
     let mut windows = HashMap::new();
     let mut global_look = None;
     let mut look_transition = LookTransition::new(LookParams::default());
-    let mut vibrancy = 0.0;
+    let mut looks = settings();
     let shared = Arc::new(RwLock::new(SharedSnapshot::default()));
 
     handle_cmd(
@@ -656,7 +671,7 @@ fn hidden_window_attach_is_deferred_until_shown() {
         &mut windows,
         &mut global_look,
         &mut look_transition,
-        &mut vibrancy,
+        &mut looks,
         &shared,
     );
 
@@ -666,6 +681,466 @@ fn hidden_window_attach_is_deferred_until_shown() {
     assert_eq!(
         managed.status,
         WindowStatus::Paused(crate::visibility::WindowVisibility::Hidden)
+    );
+}
+
+/// A small DirectComposition host window, destroyed on drop.
+pub(super) struct LiquidWindow(pub(super) windows::Win32::Foundation::HWND);
+
+impl LiquidWindow {
+    pub(super) fn new(visible: bool) -> Self {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, SW_SHOWNOACTIVATE, ShowWindow, WS_EX_NOACTIVATE,
+            WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
+        };
+        // SAFETY: The system `STATIC` class needs no registration; no handle is passed in.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+                windows_core::w!("STATIC"),
+                windows_core::w!("vitrum-engine-liquid"),
+                WS_POPUP,
+                100,
+                100,
+                120,
+                80,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("create test HWND");
+        if visible {
+            // SAFETY: Owned window, shown without activating.
+            let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        }
+        Self(hwnd)
+    }
+
+    pub(super) fn hwnd(&self) -> Hwnd {
+        Hwnd::new(self.0.0 as isize).expect("non-null HWND")
+    }
+}
+
+impl Drop for LiquidWindow {
+    fn drop(&mut self) {
+        // SAFETY: Owned test window handle.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0) };
+    }
+}
+
+pub(super) fn liquid_with_presence(presence: f32) -> LiquidParams {
+    LiquidParams {
+        presence,
+        merge_px: 12.0,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn liquid_is_stored_per_window_and_survives_reattach() {
+    for visible in [false, true] {
+        let (win, other) = (LiquidWindow::new(visible), LiquidWindow::new(false));
+        let (hwnd, other) = (win.hwnd(), other.hwnd());
+        let mut windows = HashMap::new();
+        let mut global_look = None;
+        let mut look_transition = LookTransition::new(LookParams::default());
+        let mut looks = settings();
+        let shared = Arc::new(RwLock::new(SharedSnapshot::default()));
+        let mut send = |windows: &mut HashMap<Hwnd, ManagedWindow>, cmd| {
+            assert!(handle_cmd(
+                cmd,
+                windows,
+                &mut global_look,
+                &mut look_transition,
+                &mut looks,
+                &shared,
+            ));
+        };
+        let attach = |hwnd| EngineCmd::Attach {
+            hwnd,
+            options: GlassOptions::default(),
+        };
+        let set = |hwnd, liquid| EngineCmd::SetLiquid { hwnd, liquid };
+
+        // Unknown window: ignored, and nothing is remembered for a later attach.
+        send(&mut windows, set(hwnd, liquid_with_presence(0.3)));
+        assert!(windows.is_empty());
+        send(&mut windows, attach(hwnd));
+        send(&mut windows, attach(other));
+        // Without WGC on a headless runner a visible window may not attach.
+        if !windows.contains_key(&hwnd) {
+            eprintln!("SKIP visible={visible}: capture unavailable");
+            continue;
+        }
+        assert_eq!(windows[&hwnd].liquid, LiquidParams::default());
+
+        for liquid in [liquid_with_presence(0.3), liquid_with_presence(0.0)] {
+            let status = windows[&hwnd].status;
+            send(&mut windows, set(hwnd, liquid));
+            assert_eq!(windows[&hwnd].liquid, liquid);
+            assert_eq!(windows[&hwnd].status, status);
+            assert_eq!(windows[&hwnd].options, GlassOptions::default());
+            assert_eq!(windows[&other].liquid, LiquidParams::default());
+
+            send(&mut windows, attach(hwnd));
+            assert_eq!(windows[&hwnd].liquid, liquid, "kept on re-attach");
+        }
+
+        send(&mut windows, EngineCmd::Detach(hwnd));
+        send(&mut windows, attach(hwnd));
+        assert_eq!(windows[&hwnd].liquid, LiquidParams::default());
+    }
+}
+
+/// The renderer hides its values, so this draws one frame: from then on
+/// `set_liquid` animates exactly when the presence differs from the held one.
+#[test]
+fn attach_renderer_hands_liquid_to_the_new_renderer() {
+    let win = LiquidWindow::new(true);
+    for presence in [0.3, 0.0, 1.0] {
+        let liquid = liquid_with_presence(presence);
+        let Ok(mut renderer) = attach_renderer(
+            win.hwnd(),
+            GlassOptions::default(),
+            liquid,
+            GlassEffects::default(),
+            &settings(),
+            &mut None,
+            None,
+            &[None; MAX_LENSES],
+        ) else {
+            eprintln!("SKIP presence={presence}: capture unavailable");
+            return;
+        };
+        assert!(!renderer.is_animating(), "snapped before the first frame");
+        let drawn = (0..50).any(|_| {
+            matches!(
+                renderer.render_frame(Some(Duration::from_millis(100))),
+                Ok(true)
+            )
+        });
+        if !drawn {
+            eprintln!("SKIP presence={presence}: no frame arrived");
+            return;
+        }
+        renderer.set_liquid(liquid);
+        assert!(!renderer.is_animating(), "renderer lacks the value");
+        renderer.set_liquid(liquid_with_presence((presence - 0.5).abs()));
+        assert!(renderer.is_animating(), "probe cannot see a change");
+    }
+}
+
+/// Draws the frame after which a renderer springs presence instead of snapping.
+pub(super) fn draw_first_frame(renderer: &mut GlassRenderer) -> bool {
+    (0..50).any(|_| {
+        matches!(
+            renderer.render_frame(Some(Duration::from_millis(100))),
+            Ok(true)
+        )
+    })
+}
+
+#[test]
+fn set_liquid_and_reattach_reach_the_live_renderer() {
+    let win = LiquidWindow::new(true);
+    let hwnd = win.hwnd();
+    let mut windows = HashMap::new();
+    let mut global_look = None;
+    let mut look_transition = LookTransition::new(LookParams::default());
+    let mut looks = settings();
+    let shared = Arc::new(RwLock::new(SharedSnapshot::default()));
+    let mut send = |windows: &mut HashMap<Hwnd, ManagedWindow>, cmd| {
+        handle_cmd(
+            cmd,
+            windows,
+            &mut global_look,
+            &mut look_transition,
+            &mut looks,
+            &shared,
+        );
+    };
+    let attach = || EngineCmd::Attach {
+        hwnd,
+        options: GlassOptions::default(),
+    };
+    let set = |presence| EngineCmd::SetLiquid {
+        hwnd,
+        liquid: liquid_with_presence(presence),
+    };
+
+    send(&mut windows, attach());
+    let live = |w: &mut HashMap<Hwnd, ManagedWindow>| {
+        let renderer = w.get_mut(&hwnd)?.renderer.as_mut()?;
+        draw_first_frame(renderer).then_some(())
+    };
+    if live(&mut windows).is_none() {
+        eprintln!("SKIP: capture unavailable");
+        return;
+    }
+    let animating =
+        |w: &HashMap<Hwnd, ManagedWindow>| w[&hwnd].renderer.as_ref().expect("live").is_animating();
+    send(&mut windows, set(0.3));
+    assert!(animating(&windows), "live renderer did not get the value");
+
+    send(&mut windows, attach());
+    assert!(!animating(&windows), "new renderer snaps");
+    if live(&mut windows).is_none() {
+        eprintln!("SKIP: no frame after re-attach");
+        return;
+    }
+    send(&mut windows, set(0.3));
+    assert!(!animating(&windows), "re-attached renderer lacks the value");
+    send(&mut windows, set(0.8));
+    assert!(animating(&windows));
+}
+
+fn send(windows: &mut HashMap<Hwnd, ManagedWindow>, cmd: EngineCmd) {
+    assert!(handle(
+        cmd,
+        windows,
+        &mut None,
+        &mut LookTransition::new(LookParams::default()),
+        &mut 0.0,
+        &Arc::default(),
+    ));
+}
+
+fn attach_cmd(hwnd: Hwnd) -> EngineCmd {
+    EngineCmd::Attach {
+        hwnd,
+        options: GlassOptions::default(),
+    }
+}
+
+fn set_effects_cmd(hwnd: Hwnd, effects: GlassEffects) -> EngineCmd {
+    EngineCmd::SetEffects { hwnd, effects }
+}
+
+#[test]
+fn effects_are_stored_raw_per_window_until_detach() {
+    let hostile = GlassEffects {
+        film: f32::NAN,
+        film_nm: -1.0,
+        film_variation: f32::INFINITY,
+        caustics: 9.0,
+        caustic_scale_px: 0.0,
+        grain_motion: true,
+        speed: f32::NEG_INFINITY,
+    };
+    // NaN is never equal to itself.
+    let text = |e: GlassEffects| format!("{e:?}");
+    for visible in [false, true] {
+        let (win, other) = (LiquidWindow::new(visible), LiquidWindow::new(false));
+        let (hwnd, other) = (win.hwnd(), other.hwnd());
+        let mut windows = HashMap::new();
+
+        send(&mut windows, set_effects_cmd(hwnd, GlassEffects::PEARL));
+        assert!(windows.is_empty(), "unknown window");
+        send(&mut windows, attach_cmd(hwnd));
+        send(&mut windows, attach_cmd(other));
+        if !windows.contains_key(&hwnd) {
+            eprintln!("SKIP visible={visible}: capture unavailable");
+            continue;
+        }
+        assert_eq!(windows[&hwnd].effects, GlassEffects::default());
+
+        let liquid = liquid_with_presence(0.3);
+        send(&mut windows, EngineCmd::SetLiquid { hwnd, liquid });
+        for effects in [
+            GlassEffects::PEARL,
+            GlassEffects::POOL,
+            hostile,
+            GlassEffects::default(),
+            GlassEffects::OIL_SLICK,
+        ] {
+            let status = windows[&hwnd].status;
+            send(&mut windows, set_effects_cmd(hwnd, effects));
+            assert_eq!(text(windows[&hwnd].effects), text(effects));
+            assert_eq!(windows[&hwnd].status, status);
+            assert_eq!(windows[&hwnd].options, GlassOptions::default());
+            assert_eq!(windows[&hwnd].liquid, liquid);
+            assert_eq!(windows[&other].effects, GlassEffects::default());
+
+            send(&mut windows, attach_cmd(hwnd));
+            assert_eq!(text(windows[&hwnd].effects), text(effects), "re-attach");
+            assert_eq!(windows[&hwnd].liquid, liquid);
+        }
+        send(
+            &mut windows,
+            EngineCmd::SetLiquid {
+                hwnd,
+                liquid: LiquidParams::default(),
+            },
+        );
+        assert_eq!(windows[&hwnd].effects, GlassEffects::OIL_SLICK);
+
+        send(&mut windows, EngineCmd::Detach(hwnd));
+        send(&mut windows, set_effects_cmd(hwnd, GlassEffects::PEARL));
+        send(&mut windows, attach_cmd(hwnd));
+        assert_eq!(windows[&hwnd].effects, GlassEffects::default());
+    }
+}
+
+/// The renderer hides its values, but handing it the one it holds leaves it
+/// clean, so it skips the next frame; any other value makes it draw. A stray
+/// capture frame draws too, hence the fresh tries. `prepare` returns whether
+/// its renderer has drawn a first frame; `None`: no capture.
+fn renderer_holds(
+    hwnd: Hwnd,
+    expected: GlassEffects,
+    tries: u32,
+    prepare: impl Fn(&mut HashMap<Hwnd, ManagedWindow>) -> bool,
+) -> Option<bool> {
+    for _ in 0..tries {
+        let mut windows = HashMap::new();
+        if !prepare(&mut windows) {
+            return None;
+        }
+        let renderer = windows.get_mut(&hwnd)?.renderer.as_mut()?;
+        if !(0..50).any(|_| matches!(renderer.render_frame(None), Ok(false))) {
+            return None;
+        }
+        renderer.set_effects(expected);
+        if matches!(renderer.render_frame(None), Ok(false)) {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+#[test]
+fn set_effects_reaches_live_and_new_renderers() {
+    let win = LiquidWindow::new(true);
+    let hwnd = win.hwnd();
+    let drawn = |w: &mut HashMap<Hwnd, ManagedWindow>| {
+        w.get_mut(&hwnd)
+            .and_then(|w| w.renderer.as_mut())
+            .is_some_and(draw_first_frame)
+    };
+    // Still effects: moving ones would draw by themselves.
+    for effects in [
+        GlassEffects::PEARL,
+        GlassEffects::SOAP_FILM,
+        GlassEffects {
+            film: 5.0,
+            caustics: f32::NAN,
+            ..GlassEffects::OIL_SLICK
+        },
+    ] {
+        let live = |w: &mut HashMap<Hwnd, ManagedWindow>| {
+            send(w, attach_cmd(hwnd));
+            let ready = drawn(w);
+            send(w, set_effects_cmd(hwnd, effects));
+            ready
+        };
+        let rebuilt = |w: &mut HashMap<Hwnd, ManagedWindow>| {
+            send(w, attach_cmd(hwnd));
+            send(w, set_effects_cmd(hwnd, effects));
+            send(w, attach_cmd(hwnd));
+            drawn(w)
+        };
+        let Some(on_live) = renderer_holds(hwnd, effects, 20, live) else {
+            eprintln!("SKIP: capture unavailable");
+            return;
+        };
+        assert!(on_live, "live renderer lacks {effects:?}");
+        // The live probe ran, so capture works and these may not skip.
+        assert_eq!(
+            renderer_holds(hwnd, effects, 20, rebuilt),
+            Some(true),
+            "new renderer lacks {effects:?}"
+        );
+        assert_eq!(
+            renderer_holds(hwnd, GlassEffects::default(), 3, live),
+            Some(false),
+            "probe cannot see a difference"
+        );
+    }
+}
+
+/// Any order of commands against a plain model: the last value set since
+/// the window was attached. Hidden windows, so no renderer is built.
+#[test]
+fn any_command_sequence_keeps_each_windows_effects() {
+    let owned = [0; 3].map(|_| LiquidWindow::new(false));
+    let ids = owned.each_ref().map(LiquidWindow::hwnd);
+    let values = [
+        GlassEffects::default(),
+        GlassEffects::PEARL,
+        GlassEffects::FILM_GRAIN,
+        GlassEffects {
+            film: f32::NAN,
+            speed: f32::INFINITY,
+            ..GlassEffects::POOL
+        },
+    ];
+    let mut windows = HashMap::new();
+    let mut model = HashMap::new();
+    let mut seed: u64 = 1;
+    let mut ran = [0; 7];
+    for step in 0..4000 {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let pick = |n: usize| (seed >> 33) as usize % n;
+        let hwnd = ids[pick(3)];
+        let value = values[(seed >> 17) as usize % values.len()];
+        let op = (seed >> 49) as usize % ran.len();
+        ran[op] += 1;
+        let cmd = match op {
+            0 => {
+                model.entry(hwnd).or_insert_with(GlassEffects::default);
+                attach_cmd(hwnd)
+            }
+            1 => {
+                model.remove(&hwnd);
+                EngineCmd::Detach(hwnd)
+            }
+            2 => {
+                model.entry(hwnd).and_modify(|e| *e = value);
+                set_effects_cmd(hwnd, value)
+            }
+            3 => EngineCmd::SetLiquid {
+                hwnd,
+                liquid: liquid_with_presence(0.5),
+            },
+            4 => EngineCmd::SetWindowOptions {
+                hwnd,
+                options: GlassOptions::default(),
+            },
+            5 => EngineCmd::SetGlobalLook(LookParams::from_preset(GlassPreset::Liquid)),
+            _ => EngineCmd::SetVibrancy(0.5),
+        };
+        send(&mut windows, cmd);
+        assert_eq!(windows.len(), model.len(), "step {step}");
+        for (hwnd, want) in &model {
+            let got = windows[hwnd].effects;
+            assert_eq!(format!("{got:?}"), format!("{want:?}"), "step {step}");
+        }
+    }
+    assert!(ran.iter().all(|&n| n > 400), "{ran:?}");
+}
+
+/// Following on, with settings that leave every pane glass.
+pub(super) fn settings() -> Looks {
+    Looks {
+        vibrancy: 0.0,
+        follow: true,
+        prefs: SystemGlassPrefs::default(),
+        window_rgb: WINDOW_RGB,
+        text_rgb: [1.0; 3],
+    }
+}
+
+pub(super) const WINDOW_RGB: [f32; 3] = [0.1, 0.2, 0.3];
+
+#[test]
+fn metrics_retains_capture_mode_when_all_windows_pace_skip() {
+    let mut collector = MetricsCollector::default();
+    collector.update_state(1, Some(CaptureMode::Session), 30);
+    assert_eq!(
+        collector.snapshot().capture_mode,
+        Some(CaptureMode::Session)
     );
 }
 
@@ -803,14 +1278,4 @@ fn vibrant_reading_also_comes_to_rest() {
             }
         }
     }
-}
-
-#[test]
-fn metrics_retains_capture_mode_when_all_windows_pace_skip() {
-    let mut collector = MetricsCollector::default();
-    collector.update_state(1, Some(CaptureMode::Session), 30);
-    assert_eq!(
-        collector.snapshot().capture_mode,
-        Some(CaptureMode::Session)
-    );
 }

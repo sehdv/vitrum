@@ -1,5 +1,5 @@
 //! Integration tests for Milestone 12: PBR optical primitives, updated shader precompilation,
-//! and the 10 curated glass presets.
+//! and the 23 built-in glass presets.
 
 use vitrum::{
     GlassPreset, LookParams, PresetRegistry, beer_lambert_transmittance, fresnel_schlick,
@@ -7,7 +7,7 @@ use vitrum::{
 };
 
 #[test]
-fn m12_pbr_optics_and_ten_presets_work_together() {
+fn m12_pbr_optics_and_builtin_presets_work_together() {
     assert!((ior_to_f0(1.5) - 0.04).abs() < 1e-5);
     assert!(fresnel_schlick(0.1, 1.5) > fresnel_schlick(0.9, 1.5));
 
@@ -15,7 +15,7 @@ fn m12_pbr_optics_and_ten_presets_work_together() {
     assert!(trans[0] > trans[1] && trans[1] > trans[2]);
 
     let reg = PresetRegistry::with_builtins();
-    assert_eq!(reg.names().len(), 10);
+    assert_eq!(reg.names().len(), 23);
     for name in ["vision_glass", "midnight_smoke", "aurora", "warm_amber"] {
         assert!(reg.get(name).is_some(), "missing preset {name}");
     }
