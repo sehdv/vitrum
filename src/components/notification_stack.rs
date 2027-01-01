@@ -1,6 +1,7 @@
 //! Stacked dismissible liquid-glass notification queue with spring reflow.
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -27,6 +28,7 @@ pub struct GlassNotificationStack {
     max_visible: usize,
     next_id: u64,
     items: Vec<NotificationItem>,
+    highlight: Option<NotificationId>,
 }
 
 impl GlassNotificationStack {
@@ -41,6 +43,7 @@ impl GlassNotificationStack {
             max_visible: max_visible.clamp(1, 8),
             next_id: 1,
             items: Vec::new(),
+            highlight: None,
         }
     }
 
@@ -99,6 +102,53 @@ impl GlassNotificationStack {
             .map(|i| i.id)?;
         self.dismiss(hit_id);
         Some(hit_id)
+    }
+
+    /// The notification the keyboard is on, unless it has since been dismissed.
+    #[must_use]
+    pub fn highlighted(&self) -> Option<NotificationId> {
+        let id = self.highlight?;
+        self.items
+            .iter()
+            .any(|i| i.id == id && !i.dismissing)
+            .then_some(id)
+    }
+
+    /// Ids of the live cards, top first, without those that are fading out.
+    #[must_use = "iterators are lazy"]
+    pub fn ids(&self) -> impl Iterator<Item = NotificationId> + '_ {
+        self.items.iter().filter(|i| !i.dismissing).map(|i| i.id)
+    }
+
+    /// Up, Down, Home and End move the highlight; Delete and Escape dismiss the
+    /// highlighted notification and return its [`NotificationId`].
+    pub fn on_key(&mut self, key: KeyCode) -> Option<NotificationId> {
+        let live: Vec<_> = self
+            .items
+            .iter()
+            .filter(|i| !i.dismissing)
+            .map(|i| i.id)
+            .collect();
+        let last = live.len().checked_sub(1)?;
+        let at = live.iter().position(|&id| Some(id) == self.highlight);
+        let next = at.map_or(0, |i| if i == last { 0 } else { i + 1 });
+        match key {
+            KeyCode::Down => self.highlight = Some(live[next]),
+            KeyCode::Up => {
+                let prev = at.and_then(|i| i.checked_sub(1)).unwrap_or(last);
+                self.highlight = Some(live[prev]);
+            }
+            KeyCode::Home => self.highlight = Some(live[0]),
+            KeyCode::End => self.highlight = Some(live[last]),
+            KeyCode::Delete | KeyCode::Escape => {
+                let id = live[at?];
+                self.dismiss(id);
+                self.highlight = (last > 0).then_some(live[next]);
+                return Some(id);
+            }
+            _ => {}
+        }
+        None
     }
 
     /// Advances lifetimes and springs by `dt_secs`. Returns `true` while any item is active.

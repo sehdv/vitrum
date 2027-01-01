@@ -1,0 +1,2 @@
+- src/components/table.rs:300-303: a press off the bars releases the scroll area; the lower edge counts as outside
+- src/components/toggle_group.rs set_on, lenses, retarget; menubar.rs:79-80, :96-99; scroll_area.rs jump: changed after the builder s attack

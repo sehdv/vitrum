@@ -1,5 +1,6 @@
 //! Liquid glass radio group with spring-animated selection indicator.
 
+use crate::KeyCode;
 use crate::components::UiRect;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
@@ -33,6 +34,26 @@ impl GlassRadioGroup {
             self.selected = index;
             self.indicator_y.set_target(index as f32);
         }
+    }
+
+    /// Moves the selection: Down/Right to the next option and Up/Left to the
+    /// previous one (both wrap), Home/End to the first and last. Returns the
+    /// new index, or `None` when the selection does not change.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<usize> {
+        let last = self.count - 1;
+        let index = match key {
+            KeyCode::Down | KeyCode::Right if self.selected == last => 0,
+            KeyCode::Down | KeyCode::Right => self.selected + 1,
+            KeyCode::Up | KeyCode::Left => self.selected.checked_sub(1).unwrap_or(last),
+            KeyCode::Home => 0,
+            KeyCode::End => last,
+            _ => return None,
+        };
+        if index == self.selected {
+            return None;
+        }
+        self.select(index);
+        Some(index)
     }
 
     /// Returns the selected index.

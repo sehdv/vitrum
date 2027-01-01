@@ -41,6 +41,12 @@ impl GlassFloatingToolbar {
         self.active
     }
 
+    /// Returns the number of tools, at least 1.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.item_count
+    }
+
     /// Advances spring physics by `dt_secs`.
     pub fn step(&mut self, dt_secs: f32) -> bool {
         self.pill_x.step(dt_secs)

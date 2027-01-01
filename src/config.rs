@@ -1,6 +1,7 @@
 //! Zero-dependency key=value / TOML-compatible serializer and parser for [`LookParams`].
 
 use crate::look::{GlassPreset, LookParams, ToneMode};
+use crate::surface::GlassPattern;
 
 /// Serializes [`LookParams`] into a human-readable `key = value` configuration block.
 #[must_use]
@@ -23,13 +24,25 @@ pub fn format_look_config(look: &LookParams) -> String {
     if let Some([r, g, b]) = look.tint_color {
         out.push_str(&format!("tint_color = [{r:.3}, {g:.3}, {b:.3}]\n"));
     }
+    let surface = look.surface;
+    if surface.pattern != GlassPattern::Smooth {
+        out.push_str(&format!(
+            "pattern = \"{}\"\npattern_scale = {:.3}\npattern_depth = {:.3}\npattern_angle = {:.3}\n",
+            surface.pattern.name(),
+            surface.scale_px,
+            surface.depth,
+            surface.angle_deg,
+        ));
+    }
     out
 }
 
 /// Parses a `key = value` / TOML-style configuration string into [`LookParams`].
 ///
-/// Supports an optional `preset = "liquid" | "frosted" | "crystal" | "obsidian" | "acrylic" | "light_frost"`
-/// base key, followed by per-field overrides. Unknown keys and comments (`#`) are ignored cleanly.
+/// Supports an optional `preset = "name"` base key, naming any [`GlassPreset`] in snake_case or
+/// without underscores, followed by per-field overrides. The relief keys are `pattern` (a
+/// [`GlassPattern::name`]), `pattern_scale`, `pattern_depth` and `pattern_angle`.
+/// Unknown keys and comments (`#`) are ignored cleanly.
 #[must_use]
 pub fn parse_look_config(text: &str) -> LookParams {
     let mut look = LookParams::default();
@@ -64,6 +77,14 @@ pub fn parse_look_config(text: &str) -> LookParams {
                     look.tint_color = Some(rgb);
                 }
             }
+            "pattern" => {
+                if let Some(p) = GlassPattern::from_name(val) {
+                    look.surface.pattern = p;
+                }
+            }
+            "pattern_scale" => parse_f32(val, &mut look.surface.scale_px),
+            "pattern_depth" => parse_f32(val, &mut look.surface.depth),
+            "pattern_angle" => parse_f32(val, &mut look.surface.angle_deg),
             _ => {}
         }
     }
@@ -82,6 +103,19 @@ fn parse_preset(name: &str) -> Option<GlassPreset> {
         "midnight_smoke" | "midnightsmoke" => Some(GlassPreset::MidnightSmoke),
         "aurora" => Some(GlassPreset::Aurora),
         "warm_amber" | "warmamber" => Some(GlassPreset::WarmAmber),
+        "fluted" => Some(GlassPreset::Fluted),
+        "reeded" => Some(GlassPreset::Reeded),
+        "cross_reeded" | "crossreeded" => Some(GlassPreset::CrossReeded),
+        "prismatic" => Some(GlassPreset::Prismatic),
+        "diamond" => Some(GlassPreset::Diamond),
+        "hammered" => Some(GlassPreset::Hammered),
+        "pebbled" => Some(GlassPreset::Pebbled),
+        "seeded" => Some(GlassPreset::Seeded),
+        "rain" => Some(GlassPreset::Rain),
+        "antique" => Some(GlassPreset::Antique),
+        "opal" => Some(GlassPreset::Opal),
+        "sea_glass" | "seaglass" => Some(GlassPreset::SeaGlass),
+        "cobalt" => Some(GlassPreset::Cobalt),
         _ => None,
     }
 }

@@ -1,5 +1,7 @@
 //! Optical look parameters, tone modes, and curated glass presets.
 
+use crate::surface::{GlassPattern, SurfaceRelief};
+
 /// Surface tone determining how tint and specular highlights adapt to the backdrop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ToneMode {
@@ -36,6 +38,61 @@ pub enum GlassPreset {
     Aurora,
     /// Subtle warm amber frosted glass reducing harsh blue light glare.
     WarmAmber,
+    /// Parallel concave channels that split the backdrop into vertical bands.
+    Fluted,
+    /// Narrow convex rods, like a reeded partition.
+    Reeded,
+    /// Rods crossing on both axes into a woven grid.
+    CrossReeded,
+    /// Sharp ridges with strong color fringes.
+    Prismatic,
+    /// Crossed ridges forming a diamond lattice.
+    Diamond,
+    /// Irregular dents of hand-hammered glass.
+    Hammered,
+    /// Small rounded bumps that soften what lies behind.
+    Pebbled,
+    /// Clear glass with scattered bubbles.
+    Seeded,
+    /// Streaks of running water on a clear pane.
+    Rain,
+    /// Pale green, hand-drawn glass with a slow waviness.
+    Antique,
+    /// Milky white, nearly opaque opaline glass.
+    Opal,
+    /// Soft blue-green frosted glass, weathered by the sea.
+    SeaGlass,
+    /// Saturated deep blue glass.
+    Cobalt,
+}
+
+impl GlassPreset {
+    /// Every preset, in declaration order.
+    pub const ALL: [Self; 23] = [
+        Self::Liquid,
+        Self::Frosted,
+        Self::Crystal,
+        Self::Obsidian,
+        Self::Acrylic,
+        Self::LightFrost,
+        Self::VisionGlass,
+        Self::MidnightSmoke,
+        Self::Aurora,
+        Self::WarmAmber,
+        Self::Fluted,
+        Self::Reeded,
+        Self::CrossReeded,
+        Self::Prismatic,
+        Self::Diamond,
+        Self::Hammered,
+        Self::Pebbled,
+        Self::Seeded,
+        Self::Rain,
+        Self::Antique,
+        Self::Opal,
+        Self::SeaGlass,
+        Self::Cobalt,
+    ];
 }
 
 /// User-facing optical parameters controlling the glass shader.
@@ -50,7 +107,7 @@ pub struct LookParams {
     pub tint: f32,
     /// Rim refraction intensity (`0.0` = flat, `1.0` = strong Snell bending).
     pub refraction: f32,
-    /// RGB chromatic dispersion along the refracted bevel (`0.0..=1.0`).
+    /// RGB chromatic dispersion along the refracted bevel and the surface pattern (`0.0..=1.0`).
     pub dispersion: f32,
     /// Color saturation multiplier (`0.0` = grayscale, `1.0` = neutral, `2.0` = vivid).
     pub saturation: f32,
@@ -63,6 +120,8 @@ pub struct LookParams {
     pub tint_color: Option<[f32; 3]>,
     /// Dark, Light, or Auto backdrop-adaptive tone.
     pub tone: ToneMode,
+    /// Relief pattern pressed into the glass.
+    pub surface: SurfaceRelief,
 }
 
 impl Default for LookParams {
@@ -86,6 +145,7 @@ impl LookParams {
                 grain: 0.0,
                 tint_color: None,
                 tone: ToneMode::Dark,
+                surface: SurfaceRelief::SMOOTH,
             },
             GlassPreset::Frosted => Self {
                 frost: 0.72,
@@ -97,6 +157,7 @@ impl LookParams {
                 grain: 0.04,
                 tint_color: None,
                 tone: ToneMode::Dark,
+                surface: SurfaceRelief::SMOOTH,
             },
             GlassPreset::Crystal => Self {
                 frost: 0.04,
@@ -108,6 +169,7 @@ impl LookParams {
                 grain: 0.0,
                 tint_color: None,
                 tone: ToneMode::Auto,
+                surface: SurfaceRelief::SMOOTH,
             },
             GlassPreset::Obsidian => Self {
                 frost: 0.55,
@@ -119,6 +181,7 @@ impl LookParams {
                 grain: 0.03,
                 tint_color: Some([0.04, 0.05, 0.07]),
                 tone: ToneMode::Dark,
+                surface: SurfaceRelief::SMOOTH,
             },
             GlassPreset::Acrylic => Self {
                 frost: 0.82,
@@ -130,6 +193,7 @@ impl LookParams {
                 grain: 0.05,
                 tint_color: None,
                 tone: ToneMode::Dark,
+                surface: SurfaceRelief::SMOOTH,
             },
             GlassPreset::LightFrost => Self {
                 frost: 0.68,
@@ -141,6 +205,7 @@ impl LookParams {
                 grain: 0.03,
                 tint_color: None,
                 tone: ToneMode::Light,
+                surface: SurfaceRelief::SMOOTH,
             },
             GlassPreset::VisionGlass => Self {
                 frost: 0.26,
@@ -152,6 +217,7 @@ impl LookParams {
                 grain: 0.01,
                 tint_color: None,
                 tone: ToneMode::Auto,
+                surface: SurfaceRelief::SMOOTH,
             },
             GlassPreset::MidnightSmoke => Self {
                 frost: 0.48,
@@ -163,6 +229,7 @@ impl LookParams {
                 grain: 0.03,
                 tint_color: Some([0.03, 0.04, 0.06]),
                 tone: ToneMode::Dark,
+                surface: SurfaceRelief::SMOOTH,
             },
             GlassPreset::Aurora => Self {
                 frost: 0.34,
@@ -174,6 +241,7 @@ impl LookParams {
                 grain: 0.02,
                 tint_color: Some([0.07, 0.22, 0.26]),
                 tone: ToneMode::Dark,
+                surface: SurfaceRelief::SMOOTH,
             },
             GlassPreset::WarmAmber => Self {
                 frost: 0.62,
@@ -185,6 +253,163 @@ impl LookParams {
                 grain: 0.04,
                 tint_color: Some([0.22, 0.14, 0.07]),
                 tone: ToneMode::Dark,
+                surface: SurfaceRelief::SMOOTH,
+            },
+            GlassPreset::Fluted => Self {
+                frost: 0.18,
+                tint: 0.16,
+                refraction: 0.60,
+                dispersion: 0.20,
+                saturation: 1.10,
+                rim_light: 0.60,
+                grain: 0.02,
+                tint_color: None,
+                tone: ToneMode::Auto,
+                surface: SurfaceRelief::new(GlassPattern::Fluted, 28.0, 0.70, 0.0),
+            },
+            GlassPreset::Reeded => Self {
+                frost: 0.10,
+                tint: 0.14,
+                refraction: 0.55,
+                dispersion: 0.24,
+                saturation: 1.10,
+                rim_light: 0.65,
+                grain: 0.02,
+                tint_color: None,
+                tone: ToneMode::Auto,
+                surface: SurfaceRelief::new(GlassPattern::Reeded, 14.0, 0.65, 0.0),
+            },
+            GlassPreset::CrossReeded => Self {
+                frost: 0.16,
+                tint: 0.16,
+                refraction: 0.50,
+                dispersion: 0.18,
+                saturation: 1.05,
+                rim_light: 0.60,
+                grain: 0.02,
+                tint_color: None,
+                tone: ToneMode::Auto,
+                surface: SurfaceRelief::new(GlassPattern::CrossReeded, 18.0, 0.60, 0.0),
+            },
+            GlassPreset::Prismatic => Self {
+                frost: 0.04,
+                tint: 0.10,
+                refraction: 0.70,
+                dispersion: 0.60,
+                saturation: 1.20,
+                rim_light: 0.80,
+                grain: 0.0,
+                tint_color: None,
+                tone: ToneMode::Auto,
+                surface: SurfaceRelief::new(GlassPattern::Prismatic, 24.0, 0.60, 0.0),
+            },
+            GlassPreset::Diamond => Self {
+                frost: 0.06,
+                tint: 0.12,
+                refraction: 0.62,
+                dispersion: 0.36,
+                saturation: 1.12,
+                rim_light: 0.72,
+                grain: 0.01,
+                tint_color: None,
+                tone: ToneMode::Auto,
+                surface: SurfaceRelief::new(GlassPattern::Diamond, 32.0, 0.40, 0.0),
+            },
+            GlassPreset::Hammered => Self {
+                frost: 0.14,
+                tint: 0.18,
+                refraction: 0.55,
+                dispersion: 0.20,
+                saturation: 1.08,
+                rim_light: 0.62,
+                grain: 0.02,
+                tint_color: None,
+                tone: ToneMode::Auto,
+                surface: SurfaceRelief::new(GlassPattern::Hammered, 36.0, 0.60, 0.0),
+            },
+            GlassPreset::Pebbled => Self {
+                frost: 0.28,
+                tint: 0.22,
+                refraction: 0.45,
+                dispersion: 0.14,
+                saturation: 1.05,
+                rim_light: 0.52,
+                grain: 0.03,
+                tint_color: None,
+                tone: ToneMode::Auto,
+                surface: SurfaceRelief::new(GlassPattern::Pebbled, 14.0, 0.55, 0.0),
+            },
+            GlassPreset::Seeded => Self {
+                frost: 0.04,
+                tint: 0.10,
+                refraction: 0.60,
+                dispersion: 0.22,
+                saturation: 1.06,
+                rim_light: 0.62,
+                grain: 0.01,
+                tint_color: None,
+                tone: ToneMode::Auto,
+                surface: SurfaceRelief::new(GlassPattern::Seeded, 48.0, 0.70, 0.0),
+            },
+            GlassPreset::Rain => Self {
+                frost: 0.12,
+                tint: 0.16,
+                refraction: 0.55,
+                dispersion: 0.20,
+                saturation: 1.08,
+                rim_light: 0.60,
+                grain: 0.02,
+                tint_color: None,
+                tone: ToneMode::Auto,
+                surface: SurfaceRelief::new(GlassPattern::Rain, 26.0, 0.65, 0.0),
+            },
+            GlassPreset::Antique => Self {
+                frost: 0.03,
+                tint: 0.10,
+                refraction: 0.50,
+                dispersion: 0.16,
+                saturation: 1.04,
+                rim_light: 0.50,
+                grain: 0.01,
+                tint_color: Some([0.90, 0.95, 0.88]),
+                tone: ToneMode::Auto,
+                surface: SurfaceRelief::new(GlassPattern::Antique, 140.0, 0.45, 0.0),
+            },
+            GlassPreset::Opal => Self {
+                frost: 0.90,
+                tint: 0.46,
+                refraction: 0.20,
+                dispersion: 0.06,
+                saturation: 0.90,
+                rim_light: 0.48,
+                grain: 0.03,
+                tint_color: Some([0.96, 0.95, 0.97]),
+                tone: ToneMode::Light,
+                surface: SurfaceRelief::SMOOTH,
+            },
+            GlassPreset::SeaGlass => Self {
+                frost: 0.66,
+                tint: 0.50,
+                refraction: 0.34,
+                dispersion: 0.12,
+                saturation: 1.05,
+                rim_light: 0.44,
+                grain: 0.05,
+                tint_color: Some([0.42, 0.72, 0.66]),
+                tone: ToneMode::Auto,
+                surface: SurfaceRelief::SMOOTH,
+            },
+            GlassPreset::Cobalt => Self {
+                frost: 0.10,
+                tint: 0.58,
+                refraction: 0.66,
+                dispersion: 0.34,
+                saturation: 1.30,
+                rim_light: 0.66,
+                grain: 0.01,
+                tint_color: Some([0.02, 0.10, 0.52]),
+                tone: ToneMode::Dark,
+                surface: SurfaceRelief::SMOOTH,
             },
         }
     }
@@ -290,24 +515,25 @@ mod tests {
 
     #[test]
     fn presets_resolve_to_valid_finite_ranges() {
-        for preset in [
-            GlassPreset::Liquid,
-            GlassPreset::Frosted,
-            GlassPreset::Crystal,
-            GlassPreset::Obsidian,
-            GlassPreset::Acrylic,
-            GlassPreset::LightFrost,
-            GlassPreset::VisionGlass,
-            GlassPreset::MidnightSmoke,
-            GlassPreset::Aurora,
-            GlassPreset::WarmAmber,
-        ] {
+        for preset in GlassPreset::ALL {
             let r = LookParams::from_preset(preset).resolve(0.5);
             assert!((0.0..=1.0).contains(&r.frost));
             assert!((0.0..=0.70).contains(&r.tint_alpha));
             assert!((0.0..=2.0).contains(&r.saturation));
             assert!(r.blur_passes <= crate::blur::MAX_BLUR_LEVELS);
             assert!(r.blur_offset.is_finite());
+        }
+    }
+
+    #[test]
+    fn every_preset_dispersion_is_in_the_documented_range() {
+        for preset in GlassPreset::ALL {
+            // Unresolved on purpose: `resolve` clamps and would hide a bad value.
+            let dispersion = LookParams::from_preset(preset).dispersion;
+            assert!(
+                (0.0..=1.0).contains(&dispersion),
+                "{preset:?} dispersion {dispersion}"
+            );
         }
     }
 
@@ -347,6 +573,7 @@ mod tests {
             grain: f32::NAN,
             tint_color: Some([f32::NAN, 2.0, -1.0]),
             tone: ToneMode::Auto,
+            ..LookParams::default()
         };
         let r = p.resolve(f32::NAN);
         assert_eq!(r.frost, 0.0);

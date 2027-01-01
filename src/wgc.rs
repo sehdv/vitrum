@@ -65,9 +65,10 @@ fn list_after_drain(taken: usize, list: Option<Vec<TextureRegion>>) -> Option<Ve
     list.filter(|_| taken < POOL_SIZE as usize - 1)
 }
 
-/// A single captured monitor frame backed by a D3D11 texture.
+/// A D3D11 texture and the screen area it covers: a captured monitor frame or a still picture.
 pub struct CapturedFrame {
-    _frame: Direct3D11CaptureFrame,
+    /// Keeps the pool's texture alive; `None` for a texture of our own.
+    _frame: Option<Direct3D11CaptureFrame>,
     texture: ID3D11Texture2D,
     width: u32,
     height: u32,
@@ -76,19 +77,39 @@ pub struct CapturedFrame {
 }
 
 impl CapturedFrame {
-    /// Width of the captured frame in physical pixels.
+    /// A frame over a texture that no capture pool owns, covering `area` on screen.
+    pub(crate) fn from_texture(texture: ID3D11Texture2D, area: ScreenRect) -> Self {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: `texture` is a valid live D3D11 texture.
+        unsafe { texture.GetDesc(&mut desc) };
+        Self {
+            _frame: None,
+            texture,
+            width: desc.Width,
+            height: desc.Height,
+            monitor_rect: area,
+            dirty_regions: None,
+        }
+    }
+
+    /// Replaces the screen area the frame covers.
+    pub(crate) fn set_area(&mut self, area: ScreenRect) {
+        self.monitor_rect = area;
+    }
+
+    /// Width of the texture in physical pixels.
     #[must_use]
     pub fn width(&self) -> u32 {
         self.width
     }
 
-    /// Height of the captured frame in physical pixels.
+    /// Height of the texture in physical pixels.
     #[must_use]
     pub fn height(&self) -> u32 {
         self.height
     }
 
-    /// Screen-space bounds of the captured monitor.
+    /// Screen area the texture covers: the captured monitor, or where a still picture lies.
     #[must_use]
     pub fn monitor_rect(&self) -> ScreenRect {
         self.monitor_rect
@@ -100,7 +121,8 @@ impl CapturedFrame {
         &self.texture
     }
 
-    /// Changed sub-rectangles since the prior WGC frame when supported by the OS.
+    /// Changed sub-rectangles since the prior WGC frame when supported by the OS; `None` when
+    /// unknown, as for a still picture.
     #[must_use]
     pub fn dirty_regions(&self) -> Option<&[TextureRegion]> {
         self.dirty_regions.as_deref()
@@ -320,6 +342,8 @@ impl MonitorCapture {
                     .map_err(|e| CaptureError::win("SetWindowExclusionList", e))
             }
             CaptureMode::Affinity => self._affinity_guard.sync(excluded),
+            // A monitor capture never has this mode, and a still source excludes nothing.
+            CaptureMode::Still => Ok(()),
         }
     }
 
@@ -352,7 +376,7 @@ impl MonitorCapture {
             dirty_regions = join_frame_areas(older, ((desc.Width, desc.Height), dirty_regions)).1;
         }
         Ok(Some(CapturedFrame {
-            _frame: frame,
+            _frame: Some(frame),
             texture,
             width: desc.Width,
             height: desc.Height,
@@ -395,7 +419,7 @@ impl MonitorCapture {
                     unsafe { texture.GetDesc(&mut desc) };
                     let dirty_regions = extract_dirty_regions(&frame, desc.Width, desc.Height);
                     return Ok(CapturedFrame {
-                        _frame: frame,
+                        _frame: Some(frame),
                         texture,
                         width: desc.Width,
                         height: desc.Height,
@@ -764,3 +788,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "tests/selfcheck_still_frame.rs"]
+mod selfcheck_still_frame;
