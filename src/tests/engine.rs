@@ -989,28 +989,44 @@ fn effects_are_stored_raw_per_window_until_detach() {
 /// The renderer hides its values, but handing it the one it holds leaves it
 /// clean, so it skips the next frame; any other value makes it draw. A stray
 /// capture frame draws too, hence the fresh tries. `prepare` returns whether
-/// its renderer has drawn a first frame; `None`: no capture.
+/// its renderer has drawn a first frame. An attach may fail for now, as the
+/// system lets go of the last renderer late; five in a row, `None`: no capture.
 fn renderer_holds(
     hwnd: Hwnd,
     expected: GlassEffects,
     tries: u32,
     prepare: impl Fn(&mut HashMap<Hwnd, ManagedWindow>) -> bool,
 ) -> Option<bool> {
-    for _ in 0..tries {
+    let (mut probed, mut unready) = (0, 0);
+    while probed < tries {
         let mut windows = HashMap::new();
-        if !prepare(&mut windows) {
-            return None;
-        }
-        let renderer = windows.get_mut(&hwnd)?.renderer.as_mut()?;
-        if !(0..50).any(|_| matches!(renderer.render_frame(None), Ok(false))) {
-            return None;
-        }
+        let drawn = prepare(&mut windows);
+        let renderer = windows.get_mut(&hwnd).and_then(|w| w.renderer.as_mut());
+        let Some(renderer) = renderer.filter(|_| drawn).and_then(at_rest) else {
+            unready += 1;
+            if unready == 5 {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        (probed, unready) = (probed + 1, 0);
         renderer.set_effects(expected);
         if matches!(renderer.render_frame(None), Ok(false)) {
             return Some(true);
         }
     }
     Some(false)
+}
+
+/// The renderer once it has nothing left to draw by itself.
+pub(super) fn at_rest(renderer: &mut GlassRenderer) -> Option<&mut GlassRenderer> {
+    (0..50)
+        .any(|_| {
+            std::thread::sleep(Duration::from_millis(1));
+            matches!(renderer.render_frame(None), Ok(false))
+        })
+        .then_some(renderer)
 }
 
 #[test]
