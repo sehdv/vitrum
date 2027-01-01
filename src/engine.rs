@@ -139,6 +139,20 @@ impl Looks {
         self.follow && !self.prefs.animations_enabled
     }
 
+    /// The effects a renderer gets for the wished ones: while still, film, water
+    /// light and grain do not move.
+    fn effects(&self, wished: GlassEffects) -> GlassEffects {
+        if self.still() {
+            GlassEffects {
+                speed: 0.0,
+                grain_motion: false,
+                ..wished
+            }
+        } else {
+            wished
+        }
+    }
+
     /// Takes newly read settings and tells whether the looks must be sent again.
     fn refresh(&mut self, prefs: SystemGlassPrefs, window_rgb: [f32; 3]) -> bool {
         let changed = (self.prefs, self.window_rgb) != (prefs, window_rgb);
@@ -260,8 +274,9 @@ impl GlassEngine {
     /// animation settings. On from the start.
     ///
     /// While the panes follow and animations are off, look, lens and liquid
-    /// changes show their end state in the next frame. Springs that components of
-    /// the app run themselves are the app's own.
+    /// changes show their end state in the next frame, and the window's effects,
+    /// moving grain included, stand still. Springs that components of the app run
+    /// themselves are the app's own.
     pub fn set_follow_system_prefs(&self, follow: bool) {
         let _ = self.tx.send(EngineCmd::SetFollowSystemPrefs(follow));
     }
@@ -362,6 +377,9 @@ struct ManagedWindow {
     /// Every look handed on by `send_look`: the renderer has no getters.
     #[cfg(test)]
     sent: Vec<(LookParams, Option<[f32; 3]>)>,
+    /// Every effects value handed on by `send_effects`.
+    #[cfg(test)]
+    sent_effects: Vec<GlassEffects>,
 }
 
 /// Time without a drawn frame after which drawing counts as stopped.
@@ -425,7 +443,17 @@ fn sample_backdrop(win: &mut ManagedWindow, looks: &Looks) {
     }
 }
 
-/// Hands the window's wished look, adapted, to its renderer.
+/// Hands the window's wished effects, adapted, to its renderer.
+fn send_effects(win: &mut ManagedWindow, looks: &Looks) {
+    let effects = looks.effects(win.effects);
+    #[cfg(test)]
+    win.sent_effects.push(effects);
+    if let Some(renderer) = win.renderer.as_mut() {
+        renderer.set_effects(effects);
+    }
+}
+
+/// Hands the window's wished look and effects, adapted, to its renderer.
 fn send_look(win: &mut ManagedWindow, looks: &Looks) {
     let (look, solid) = looks.adapt(win.options.look, win.tracker.reading());
     #[cfg(test)]
@@ -434,6 +462,7 @@ fn send_look(win: &mut ManagedWindow, looks: &Looks) {
         renderer.set_look(look);
         renderer.set_solid_backdrop(solid);
     }
+    send_effects(win, looks);
 }
 
 fn refresh_looks(
@@ -849,7 +878,7 @@ fn attach_renderer(
     };
     renderer.set_solid_backdrop(solid);
     renderer.set_liquid(liquid);
-    renderer.set_effects(effects);
+    renderer.set_effects(looks.effects(effects));
     for (slot, spec) in lenses.iter().enumerate() {
         renderer.set_lens_snapped(slot, *spec);
     }
@@ -916,6 +945,8 @@ fn handle_cmd(
                         was_rendered: false,
                         #[cfg(test)]
                         sent: Vec::new(),
+                        #[cfg(test)]
+                        sent_effects: Vec::new(),
                     },
                 );
                 return true;
@@ -954,6 +985,8 @@ fn handle_cmd(
                             was_rendered: true,
                             #[cfg(test)]
                             sent: Vec::new(),
+                            #[cfg(test)]
+                            sent_effects: Vec::new(),
                         },
                     );
                 }
@@ -987,6 +1020,8 @@ fn handle_cmd(
                                 was_rendered: false,
                                 #[cfg(test)]
                                 sent: Vec::new(),
+                                #[cfg(test)]
+                                sent_effects: Vec::new(),
                             },
                         );
                     } else if let Ok(mut snap) = shared.write() {
@@ -1089,9 +1124,7 @@ fn handle_cmd(
         EngineCmd::SetEffects { hwnd, effects } => {
             if let Some(win) = windows.get_mut(&hwnd) {
                 win.effects = effects;
-                if let Some(renderer) = win.renderer.as_mut() {
-                    renderer.set_effects(effects);
-                }
+                send_effects(win, looks);
             }
             true
         }
@@ -1185,3 +1218,7 @@ mod selfcheck_first_frame;
 #[cfg(test)]
 #[path = "tests/selfcheck_keep_lenses.rs"]
 mod selfcheck_keep_lenses;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_still_effects.rs"]
+mod selfcheck_still_effects;

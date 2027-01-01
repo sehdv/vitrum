@@ -41,6 +41,12 @@ impl GlassToggleGroup {
         }
     }
 
+    /// Returns the number of options.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.segments.len()
+    }
+
     /// Returns whether option `i` is on.
     #[must_use]
     pub fn is_on(&self, i: usize) -> bool {
