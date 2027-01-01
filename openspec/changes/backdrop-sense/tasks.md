@@ -14,4 +14,4 @@
 - [x] 2.5 README section and an example (units/10-example.md)
 
 ## 3. Proof
-- [ ] 3.1 Real window over a playing and a stopped video: events, no frames at rest, calm looks smooth
+- [x] 3.1 Real window over a playing and a stopped video: events, no frames at rest, calm looks smooth
