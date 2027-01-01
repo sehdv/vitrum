@@ -1,6 +1,7 @@
 //! Liquid glass checkbox with spring check scale and rim highlight.
 
 use crate::components::{InteractionState, PointerEvent, UiRect};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -41,6 +42,15 @@ impl GlassCheckbox {
             return true;
         }
         false
+    }
+
+    /// Processes a key press; `Space` toggles. Returns `true` when toggled.
+    pub fn on_key(&mut self, key: KeyCode) -> bool {
+        let toggled = key == KeyCode::Space;
+        if toggled {
+            self.toggle();
+        }
+        toggled
     }
 
     /// Returns `true` when checked.

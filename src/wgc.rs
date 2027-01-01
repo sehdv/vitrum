@@ -1,8 +1,8 @@
 //! Windows Graphics Capture (WGC) monitor capture with per-session window exclusion.
 
 use std::ffi::c_void;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use windows::Foundation::TypedEventHandler;
@@ -17,6 +17,7 @@ use windows::Win32::Graphics::Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Texture2D
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
 };
+use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
@@ -50,9 +51,24 @@ unsafe trait IDisplayGraphicsCaptureSession: IUnknown {
     fn get_window_exclusion_list(&self, result: *mut *mut c_void) -> HRESULT;
 }
 
-/// A single captured monitor frame backed by a D3D11 texture.
+/// Frames the capture pool holds. A caller keeps one of them between drains.
+const POOL_SIZE: i32 = 3;
+
+/// The changed areas to trust after a drain that took `taken` frames. With the frame the caller
+/// still holds they may have filled the pool, and Windows then drops a new frame whose areas
+/// appear in no later list: `None`, everything changed.
+///
+// shortcut: between the drain's end and the caller releasing its old frame, the pool has room
+// for one frame only, and a second one is lost unnoticed; count the held frames if a change is
+// still missed.
+fn list_after_drain(taken: usize, list: Option<Vec<TextureRegion>>) -> Option<Vec<TextureRegion>> {
+    list.filter(|_| taken < POOL_SIZE as usize - 1)
+}
+
+/// A D3D11 texture and the screen area it covers: a captured monitor frame or a still picture.
 pub struct CapturedFrame {
-    _frame: Direct3D11CaptureFrame,
+    /// Keeps the pool's texture alive; `None` for a texture of our own.
+    _frame: Option<Direct3D11CaptureFrame>,
     texture: ID3D11Texture2D,
     width: u32,
     height: u32,
@@ -61,19 +77,39 @@ pub struct CapturedFrame {
 }
 
 impl CapturedFrame {
-    /// Width of the captured frame in physical pixels.
+    /// A frame over a texture that no capture pool owns, covering `area` on screen.
+    pub(crate) fn from_texture(texture: ID3D11Texture2D, area: ScreenRect) -> Self {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: `texture` is a valid live D3D11 texture.
+        unsafe { texture.GetDesc(&mut desc) };
+        Self {
+            _frame: None,
+            texture,
+            width: desc.Width,
+            height: desc.Height,
+            monitor_rect: area,
+            dirty_regions: None,
+        }
+    }
+
+    /// Replaces the screen area the frame covers.
+    pub(crate) fn set_area(&mut self, area: ScreenRect) {
+        self.monitor_rect = area;
+    }
+
+    /// Width of the texture in physical pixels.
     #[must_use]
     pub fn width(&self) -> u32 {
         self.width
     }
 
-    /// Height of the captured frame in physical pixels.
+    /// Height of the texture in physical pixels.
     #[must_use]
     pub fn height(&self) -> u32 {
         self.height
     }
 
-    /// Screen-space bounds of the captured monitor.
+    /// Screen area the texture covers: the captured monitor, or where a still picture lies.
     #[must_use]
     pub fn monitor_rect(&self) -> ScreenRect {
         self.monitor_rect
@@ -85,7 +121,8 @@ impl CapturedFrame {
         &self.texture
     }
 
-    /// Changed sub-rectangles since the prior WGC frame when supported by the OS.
+    /// Changed sub-rectangles since the prior WGC frame when supported by the OS; `None` when
+    /// unknown, as for a still picture.
     #[must_use]
     pub fn dirty_regions(&self) -> Option<&[TextureRegion]> {
         self.dirty_regions.as_deref()
@@ -198,7 +235,7 @@ impl MonitorCapture {
         let frame_pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &d3d.winrt_device,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            2,
+            POOL_SIZE,
             size,
         )
         .map_err(|e| CaptureError::win("Direct3D11CaptureFramePool::CreateFreeThreaded", e))?;
@@ -305,15 +342,27 @@ impl MonitorCapture {
                     .map_err(|e| CaptureError::win("SetWindowExclusionList", e))
             }
             CaptureMode::Affinity => self._affinity_guard.sync(excluded),
+            // A monitor capture never has this mode, and a still source excludes nothing.
+            CaptureMode::Still => Ok(()),
         }
     }
 
     /// Non-blocking drain returning the newest available frame (dropping stale queued frames
-    /// to keep glass latency minimal).
+    /// to keep glass latency minimal). Its changed areas include those of the dropped frames, and
+    /// are `None` when the pool may have been full.
     pub fn try_latest_frame(&self) -> Result<Option<CapturedFrame>, CaptureError> {
         let mut latest = None;
+        let mut skipped: Option<FrameAreas> = None;
+        let mut taken = 0usize;
         while let Ok(frame) = self.frame_pool.TryGetNextFrame() {
-            latest = Some(frame);
+            taken += 1;
+            if let Some(older) = latest.replace(frame) {
+                let areas = frame_areas(&older);
+                skipped = Some(match skipped {
+                    Some(sum) => join_frame_areas(sum, areas),
+                    None => areas,
+                });
+            }
         }
         let Some(frame) = latest else {
             return Ok(None);
@@ -322,14 +371,17 @@ impl MonitorCapture {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: `texture` is a valid D3D11 texture backed by `frame`.
         unsafe { texture.GetDesc(&mut desc) };
-        let dirty_regions = extract_dirty_regions(&frame, desc.Width, desc.Height);
+        let mut dirty_regions = extract_dirty_regions(&frame, desc.Width, desc.Height);
+        if let Some(older) = skipped {
+            dirty_regions = join_frame_areas(older, ((desc.Width, desc.Height), dirty_regions)).1;
+        }
         Ok(Some(CapturedFrame {
-            _frame: frame,
+            _frame: Some(frame),
             texture,
             width: desc.Width,
             height: desc.Height,
             monitor_rect: self.monitor_rect,
-            dirty_regions,
+            dirty_regions: list_after_drain(taken, dirty_regions),
         }))
     }
 
@@ -367,7 +419,7 @@ impl MonitorCapture {
                     unsafe { texture.GetDesc(&mut desc) };
                     let dirty_regions = extract_dirty_regions(&frame, desc.Width, desc.Height);
                     return Ok(CapturedFrame {
-                        _frame: frame,
+                        _frame: Some(frame),
                         texture,
                         width: desc.Width,
                         height: desc.Height,
@@ -413,10 +465,28 @@ fn ensure_winrt_initialized() -> Result<(), CaptureError> {
     // `RPC_E_CHANGED_MODE` mean the apartment is already initialized.
     let hr = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
     match hr {
-        Ok(()) => Ok(()),
-        Err(err) if err.code() == windows::Win32::Foundation::RPC_E_CHANGED_MODE => Ok(()),
-        Err(err) => Err(CaptureError::win("RoInitialize", err)),
+        Ok(()) => {}
+        Err(err) if err.code() == windows::Win32::Foundation::RPC_E_CHANGED_MODE => {}
+        Err(err) => return Err(CaptureError::win("RoInitialize", err)),
     }
+    keep_mta_alive()
+}
+
+/// Takes one reference on the multithreaded apartment and never gives it back.
+///
+/// Without it, Windows takes the apartment down when its last thread ends and unloads what lives
+/// in it, while the `windows` crate still holds its cached factories: the next capture crashes.
+fn keep_mta_alive() -> Result<(), CaptureError> {
+    static KEPT: Mutex<bool> = Mutex::new(false);
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    if !*kept {
+        // SAFETY: No preconditions. The cookie is dropped on purpose, so the apartment lives
+        // until the process ends.
+        unsafe { CoIncrementMTAUsage() }
+            .map_err(|e| CaptureError::win("CoIncrementMTAUsage", e))?;
+        *kept = true;
+    }
+    Ok(())
 }
 
 fn query_monitor_rect(hmonitor: HMONITOR) -> Result<ScreenRect, CaptureError> {
@@ -561,6 +631,35 @@ fn extract_dirty_regions(
     Some(out)
 }
 
+/// One frame's texture size and changed areas (`None`: everything changed).
+type FrameAreas = ((u32, u32), Option<Vec<TextureRegion>>);
+
+/// Reads the areas of a frame that a newer one is about to replace.
+fn frame_areas(frame: &Direct3D11CaptureFrame) -> FrameAreas {
+    let Ok(texture) = texture_from_frame(frame) else {
+        return ((0, 0), None);
+    };
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: `texture` is a valid D3D11 texture backed by `frame`.
+    unsafe { texture.GetDesc(&mut desc) };
+    let regions = extract_dirty_regions(frame, desc.Width, desc.Height);
+    ((desc.Width, desc.Height), regions)
+}
+
+/// Adds the areas of a skipped frame before those of the frame that replaced it. A missing
+/// list or a size change means everything changed.
+fn join_frame_areas(older: FrameAreas, newer: FrameAreas) -> FrameAreas {
+    let (size, regions) = newer;
+    let joined = match (older.1, regions) {
+        (Some(mut all), Some(regions)) if older.0 == size => {
+            all.extend(regions);
+            Some(all)
+        }
+        _ => None,
+    };
+    (size, joined)
+}
+
 /// Converts a `Duration` into WinRT `TimeSpan` (100-nanosecond ticks), saturating at `i64::MAX`.
 pub(crate) fn duration_to_winrt_timespan(duration: Duration) -> windows::Foundation::TimeSpan {
     let ticks_u128 = duration.as_nanos() / 100;
@@ -569,8 +668,83 @@ pub(crate) fn duration_to_winrt_timespan(duration: Duration) -> windows::Foundat
 }
 
 #[cfg(test)]
+mod selfcheck_dirty;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_full_pool.rs"]
+mod selfcheck_full_pool;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dirty::dirty_regions_intersect_window;
+
+    const SIZE: (u32, u32) = (1920, 1080);
+
+    fn area(x: u32) -> TextureRegion {
+        TextureRegion {
+            x,
+            y: 0,
+            width: 10,
+            height: 10,
+        }
+    }
+
+    fn areas(size: (u32, u32), xs: Option<&[u32]>) -> FrameAreas {
+        (size, xs.map(|xs| xs.iter().copied().map(area).collect()))
+    }
+
+    #[test]
+    fn join_frame_areas_keeps_every_frame() {
+        const L: (u32, u32) = (2560, 1080);
+        const T: (u32, u32) = (1920, 1200);
+        type Frame = ((u32, u32), Option<&'static [u32]>);
+        fn s(xs: &'static [u32]) -> Frame {
+            (SIZE, Some(xs))
+        }
+        let none: Frame = (SIZE, None);
+        let cases: &[(&[Frame], Option<&[u32]>)] = &[
+            (&[s(&[1, 2]), s(&[3])], Some(&[1, 2, 3])),
+            (&[s(&[]), s(&[3])], Some(&[3])),
+            (&[s(&[1]), s(&[])], Some(&[1])),
+            (&[s(&[]), s(&[])], Some(&[])),
+            (&[s(&[1]), s(&[2]), s(&[3])], Some(&[1, 2, 3])),
+            (&[none, s(&[2])], None),
+            (&[s(&[1]), none], None),
+            (&[none, none], None),
+            (&[none, s(&[2]), s(&[3])], None),
+            (&[s(&[1]), none, s(&[3])], None),
+            (&[s(&[1]), s(&[2]), none], None),
+            (&[s(&[1]), (L, Some(&[2]))], None),
+            (&[s(&[1]), (T, Some(&[2]))], None),
+            (&[s(&[1]), (L, Some(&[2])), (L, Some(&[3]))], None),
+            (&[s(&[1]), (L, Some(&[2])), s(&[3])], None),
+        ];
+        for (frames, expected) in cases {
+            let joined = frames
+                .iter()
+                .map(|&(size, xs)| areas(size, xs))
+                .reduce(join_frame_areas);
+            let last_size = frames[frames.len() - 1].0;
+            assert_eq!(joined, Some(areas(last_size, *expected)), "{frames:?}");
+        }
+    }
+
+    #[test]
+    fn joined_areas_keep_a_change_behind_the_window() {
+        let monitor = ScreenRect::from_xywh(0, 0, 1920, 1080);
+        let window = ScreenRect::from_xywh(0, 0, 100, 100);
+        let hits = |dirty: Option<Vec<TextureRegion>>| {
+            dirty_regions_intersect_window(dirty.as_deref(), window, monitor, SIZE, 0)
+        };
+        let behind = areas(SIZE, Some(&[0]));
+        let elsewhere = areas(SIZE, Some(&[500]));
+
+        // Keeping only the newer list, as before, misses the change behind the window.
+        assert!(!hits(elsewhere.1.clone()));
+        assert!(hits(join_frame_areas(behind, elsewhere.clone()).1));
+        assert!(!hits(join_frame_areas(elsewhere.clone(), elsewhere).1));
+    }
 
     #[test]
     fn duration_to_winrt_timespan_converts_and_saturates() {
@@ -614,3 +788,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "tests/selfcheck_still_frame.rs"]
+mod selfcheck_still_frame;

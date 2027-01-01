@@ -2,7 +2,9 @@
 //! own presents, moves and pauses.
 
 use super::*;
+use crate::backdrop_feed::*;
 use crate::sensor::BackdropEventKind::{self, Changed as Woke, Still};
+use crate::sensor::WatchRect;
 
 const fn region(x: u32, y: u32, width: u32, height: u32) -> TextureRegion {
     TextureRegion {

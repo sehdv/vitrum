@@ -1,6 +1,7 @@
 //! Selectable liquid-glass filter chip group with spring scale feedback.
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -16,6 +17,7 @@ struct ChipItem {
 pub struct GlassChipGroup {
     chips: Vec<ChipItem>,
     multi_select: bool,
+    highlighted: usize,
 }
 
 impl GlassChipGroup {
@@ -39,7 +41,26 @@ impl GlassChipGroup {
         Self {
             chips,
             multi_select,
+            highlighted: 0,
         }
+    }
+
+    /// The number of chips.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.chips.len()
+    }
+
+    /// Whether chip `index` is selected, or `None` past the end.
+    #[must_use]
+    pub fn is_selected(&self, index: usize) -> Option<bool> {
+        self.chips.get(index).map(|c| c.selected)
+    }
+
+    /// Whether more than one chip can be selected at a time.
+    #[must_use]
+    pub fn multi_select(&self) -> bool {
+        self.multi_select
     }
 
     /// Toggles chip `index`. Returns the new selected state if valid.
@@ -56,6 +77,7 @@ impl GlassChipGroup {
                 }
             }
         }
+        self.highlighted = index;
         self.chips[index].selected = next;
         self.chips[index]
             .scale
@@ -74,6 +96,30 @@ impl GlassChipGroup {
             .position(|c| c.rect.hit_test(x, y, 0.5 * c.rect.height))?;
         let sel = self.toggle(idx)?;
         Some((idx, sel))
+    }
+
+    /// The chip Space and Enter toggle: the one last toggled or moved to, else the first.
+    #[must_use]
+    pub fn highlighted(&self) -> usize {
+        self.highlighted
+    }
+
+    /// Left, Right, Home and End move the highlight; Space and Enter toggle it and
+    /// return `Some((index, selected))` like [`Self::on_pointer`].
+    pub fn on_key(&mut self, key: KeyCode) -> Option<(usize, bool)> {
+        let last = self.chips.len().checked_sub(1)?;
+        let chip = self.highlighted;
+        match key {
+            KeyCode::Left => self.highlighted = chip.checked_sub(1).unwrap_or(last),
+            KeyCode::Right => self.highlighted = if chip < last { chip + 1 } else { 0 },
+            KeyCode::Home => self.highlighted = 0,
+            KeyCode::End => self.highlighted = last,
+            KeyCode::Space | KeyCode::Enter => {
+                return self.toggle(chip).map(|selected| (chip, selected));
+            }
+            _ => {}
+        }
+        None
     }
 
     /// Advances all chip springs by `dt_secs`. Returns `true` while animating.

@@ -1,0 +1,3 @@
+time	what	why	evidence	result
+2026-12-30	C interface in its own crate	the main crate stays free of extern code and of generator dependencies	Cargo.toml	needs a [workspace] entry and its own CI line
+2026-12-30	Structs carry their size	an app built against an older DLL must keep working	usual in the Windows API (cbSize)	planned

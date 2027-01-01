@@ -45,6 +45,26 @@ const _: () = assert!(std::mem::size_of::<GlassConstants>().is_multiple_of(16));
 
 const FLAT_SURFACE: [f32; 4] = [0.0, 24.0, 0.0, 0.0];
 
+/// The solid outline along the pane's edge; the default draws none.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct GlassOutline {
+    /// Colour, then the width in px.
+    rgbw: [f32; 4],
+}
+
+impl GlassOutline {
+    /// Bounds the colour to `0..=1` and the width to `0..=65536`; NaN becomes 0.
+    #[must_use]
+    pub(crate) fn new(rgb: [f32; 3], width_px: f32) -> Self {
+        let bound = |v: f32, max: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, max) };
+        let [r, g, b] = rgb.map(|c| bound(c, 1.0));
+        Self {
+            rgbw: [r, g, b, bound(width_px, 65536.0)],
+        }
+    }
+}
+
 impl GlassConstants {
     /// Builds a sanitized GPU constant buffer from resolved look, shape, shadow, and lenses.
     #[allow(clippy::too_many_arguments)]
@@ -152,6 +172,8 @@ pub(crate) struct GlassPipeline {
     sampler: ID3D11SamplerState,
     cbuffer: ID3D11Buffer,
     effects: ID3D11Buffer,
+    outline: GlassOutline,
+    outline_cbuffer: ID3D11Buffer,
 }
 
 impl GlassPipeline {
@@ -163,6 +185,8 @@ impl GlassPipeline {
             sampler: create_linear_clamp_sampler(device)?,
             cbuffer: create_constant_buffer::<GlassConstants>(device)?,
             effects: create_effects_buffer(device)?,
+            outline: GlassOutline::default(),
+            outline_cbuffer: create_constant_buffer::<GlassOutline>(device)?,
         })
     }
 
@@ -173,6 +197,11 @@ impl GlassPipeline {
         effects: &GpuEffects,
     ) -> Result<(), CaptureError> {
         update_constant_buffer(context, &self.effects, effects)
+    }
+
+    /// Sets the outline that every following draw shows.
+    pub(crate) fn set_outline(&mut self, outline: GlassOutline) {
+        self.outline = outline;
     }
 
     /// Executes the single-pass glass composite into `rtv`.
@@ -186,6 +215,7 @@ impl GlassPipeline {
         constants: &GlassConstants,
     ) -> Result<(), CaptureError> {
         update_constant_buffer(context, &self.cbuffer, constants)?;
+        update_constant_buffer(context, &self.outline_cbuffer, &self.outline)?;
 
         let vp = D3D11_VIEWPORT {
             TopLeftX: 0.0,
@@ -206,6 +236,7 @@ impl GlassPipeline {
             context.PSSetShader(&self.ps, None);
             context.PSSetConstantBuffers(0, Some(&[Some(self.cbuffer.clone())]));
             context.PSSetConstantBuffers(1, Some(&[Some(self.effects.clone())]));
+            context.PSSetConstantBuffers(2, Some(&[Some(self.outline_cbuffer.clone())]));
             context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
             context
                 .PSSetShaderResources(0, Some(&[Some(sharp_srv.clone()), Some(blur_srv.clone())]));
@@ -271,6 +302,10 @@ mod selfcheck_effect_buffer;
 mod selfcheck_effect_film;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_effect_film_light.rs"]
+mod selfcheck_effect_film_light;
+
+#[cfg(test)]
 #[path = "tests/selfcheck_effect_caustics.rs"]
 mod selfcheck_effect_caustics;
 
@@ -281,6 +316,26 @@ mod selfcheck_effect_grain;
 #[cfg(test)]
 #[path = "tests/selfcheck_presence.rs"]
 mod selfcheck_presence;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_outline.rs"]
+mod selfcheck_outline;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_soft_folds.rs"]
+mod selfcheck_soft_folds;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_fold_presence.rs"]
+mod selfcheck_fold_presence;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_compiled_widths.rs"]
+mod selfcheck_compiled_widths;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_soft_seams.rs"]
+mod selfcheck_soft_seams;
 
 #[cfg(test)]
 mod tests {

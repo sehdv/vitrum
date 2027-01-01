@@ -29,6 +29,9 @@ pub enum CaptureMode {
     /// Fallback using `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`.
     /// Excluded windows are hidden from all system captures while active.
     Affinity,
+    /// No capture runs: the backdrop is a picture or the app's own texture, and the window
+    /// stays visible in screenshots.
+    Still,
 }
 
 /// Configuration for [`crate::MonitorCapture`].

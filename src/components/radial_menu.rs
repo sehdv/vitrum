@@ -3,6 +3,7 @@
 use std::f32::consts::TAU;
 
 use crate::components::{PointerEvent, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -76,9 +77,45 @@ impl GlassRadialMenu {
         }
     }
 
+    /// Processes a key while open. Arrows move the highlight around the ring, Enter or
+    /// Space returns and closes on the highlighted sector, Escape closes.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<usize> {
+        if !self.open {
+            return None;
+        }
+        let (n, at) = (self.sectors, self.hovered_sector);
+        match key {
+            KeyCode::Right | KeyCode::Down => {
+                self.hovered_sector = Some(at.map_or(0, |i| (i + 1) % n));
+            }
+            KeyCode::Left | KeyCode::Up => {
+                self.hovered_sector = Some(at.map_or(n - 1, |i| (i + n - 1) % n));
+            }
+            KeyCode::Enter | KeyCode::Space if at.is_some() => {
+                self.close();
+                return at;
+            }
+            KeyCode::Escape => self.close(),
+            _ => {}
+        }
+        None
+    }
+
     /// Advances the open/close spring by `dt_secs`. Returns `true` while animating.
     pub fn step(&mut self, dt_secs: f32) -> bool {
         self.open_spring.step(dt_secs)
+    }
+
+    /// Returns `true` while the menu is open and takes input.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Returns the number of sectors.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.sectors
     }
 
     /// Returns the currently hovered sector index, if any.

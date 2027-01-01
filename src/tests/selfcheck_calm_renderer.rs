@@ -18,7 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::Interface;
 
-use super::{CalmState, Echo, GlassOptions, GlassRenderer};
+use super::{GlassOptions, GlassRenderer};
+use crate::backdrop_feed::{CalmState, Echo};
 use crate::calm::CalmParams;
 use crate::dirty::{DEFAULT_BLUR_HALO_PX, dirty_regions_intersect_window};
 use crate::look::LookParams;

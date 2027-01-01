@@ -1,0 +1,338 @@
+//! What the watches and calm glass learn from captured frames, apart from the renderer that feeds them.
+
+use std::time::Instant;
+
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device,
+    ID3D11DeviceContext, ID3D11ShaderResourceView, ID3D11Texture2D,
+};
+
+use crate::calm::{CalmParams, CalmPass};
+use crate::dirty::DEFAULT_BLUR_HALO_PX;
+use crate::sensor::{BackdropEvent, Changed, WatchRect, WatchState};
+use crate::types::{CaptureError, ScreenRect, TextureRegion, crop_screen_rect_to_texture};
+
+/// New frames after a present that may carry its echo: a frame already queued
+/// can come first.
+const ECHO_FRAMES: u8 = 2;
+
+/// Whether `parts`, all inside `target`, leave no pixel of it uncovered.
+pub(crate) fn covers(target: TextureRegion, parts: &[TextureRegion]) -> bool {
+    // A gap starts at the top of `target` or where a part ends, so only those rows are checked.
+    let rows = parts.iter().map(|p| p.y + p.height).chain([target.y]);
+    rows.filter(|&y| y < target.y + target.height).all(|y| {
+        let mut row: Vec<_> = parts
+            .iter()
+            .filter(|p| p.y <= y && y < p.y + p.height)
+            .collect();
+        row.sort_by_key(|p| p.x);
+        let reach = row.iter().fold(target.x, |reach, p| {
+            if p.x <= reach {
+                reach.max(p.x + p.width)
+            } else {
+                reach
+            }
+        });
+        reach >= target.x + target.width
+    })
+}
+
+/// A frame's changed areas in window pixels, without those that are the echo of
+/// presenting one of the `presented` rectangles (frame pixels). `None`: the
+/// frame reports no areas.
+///
+/// Windows reports a present as a change of exactly that rectangle, or of pieces
+/// that make it up when something else changed too.
+// shortcut: a real change of exactly such a rectangle looks the same and is
+// missed; only Windows could tell the two apart.
+pub(crate) fn changed_in_window(
+    dirty: Option<&[TextureRegion]>,
+    window: ScreenRect,
+    monitor: ScreenRect,
+    presented: &[TextureRegion],
+) -> Option<Vec<WatchRect>> {
+    let dirty = dirty?;
+    let mut echo = vec![false; dirty.len()];
+    for &rect in presented {
+        let inside = |a: &TextureRegion| {
+            a.x >= rect.x
+                && a.y >= rect.y
+                && a.x.saturating_add(a.width) <= rect.x + rect.width
+                && a.y.saturating_add(a.height) <= rect.y + rect.height
+        };
+        let pieces: Vec<_> = dirty
+            .iter()
+            .copied()
+            .filter(|a| *a != rect && inside(a))
+            .collect();
+        // Pieces that do not make it up are changes of their own, also beside the whole.
+        let split = covers(rect, &pieces);
+        for (echo, a) in echo.iter_mut().zip(dirty) {
+            *echo |= *a == rect || split && inside(a);
+        }
+    }
+    let left = window.left.saturating_sub(monitor.left);
+    let top = window.top.saturating_sub(monitor.top);
+    Some(
+        dirty
+            .iter()
+            .zip(echo)
+            .filter(|(_, echo)| !echo)
+            .map(|(a, _)| WatchRect {
+                x: (i64::from(a.x) - i64::from(left)) as f32,
+                y: (i64::from(a.y) - i64::from(top)) as f32,
+                width: a.width as f32,
+                height: a.height as f32,
+            })
+            .collect(),
+    )
+}
+
+/// The presents whose echo is still to come, in screen pixels.
+pub(crate) struct Echo {
+    pub(crate) glass: ScreenRect,
+    pub(crate) partial: Option<ScreenRect>,
+    pub(crate) frames_left: u8,
+}
+
+impl Echo {
+    /// A present of the glass at `window`; `partial` is in window pixels.
+    pub(crate) fn of(window: ScreenRect, partial: Option<ScreenRect>) -> Self {
+        let partial = partial.map(|r| ScreenRect {
+            left: r.left.saturating_add(window.left),
+            top: r.top.saturating_add(window.top),
+            right: r.right.saturating_add(window.left),
+            bottom: r.bottom.saturating_add(window.top),
+        });
+        Self {
+            glass: window,
+            partial,
+            frames_left: ECHO_FRAMES,
+        }
+    }
+
+    /// The presented rectangles, in frame pixels, that the frame just arrived may repeat.
+    pub(crate) fn take(
+        echo: &mut Option<Self>,
+        monitor: ScreenRect,
+        size: (u32, u32),
+    ) -> Vec<TextureRegion> {
+        let Some(echo) = echo.as_mut().filter(|echo| echo.frames_left > 0) else {
+            return Vec::new();
+        };
+        echo.frames_left -= 1;
+        [Some(echo.glass), echo.partial]
+            .into_iter()
+            .flatten()
+            .filter_map(|rect| crop_screen_rect_to_texture(rect, monitor, size.0, size.1))
+            .collect()
+    }
+}
+
+/// The window's watches with what is needed to feed them from captured frames,
+/// kept apart from the renderer.
+#[derive(Default)]
+pub(crate) struct WatchFeed {
+    pub(crate) state: WatchState,
+    /// The window rect of the last note; `None` makes the next one count everything.
+    pub(crate) noted: Option<ScreenRect>,
+    pub(crate) echo: Option<Echo>,
+    pub(crate) paused: bool,
+}
+
+impl WatchFeed {
+    /// Takes in the window rect and, if a new frame arrived, its changed areas,
+    /// monitor rect and size.
+    pub(crate) fn note(
+        &mut self,
+        now: Instant,
+        window: ScreenRect,
+        frame: Option<(Option<&[TextureRegion]>, ScreenRect, (u32, u32))>,
+    ) {
+        self.paused = false;
+        if self.state.is_empty() {
+            return;
+        }
+        let moved = self.noted != Some(window);
+        self.noted = Some(window);
+        let areas = frame.and_then(|(dirty, monitor, size)| {
+            let presented = Echo::take(&mut self.echo, monitor, size);
+            changed_in_window(dirty, window, monitor, &presented)
+        });
+        let changed = match &areas {
+            _ if moved => Changed::Everything,
+            Some(areas) => Changed::Areas(areas),
+            // A frame without areas, or no frame at all.
+            None if frame.is_some() => Changed::Everything,
+            None => return,
+        };
+        self.state
+            .note(now, (window.width(), window.height()), changed);
+    }
+
+    /// Remembers a present of the glass at `window`; `partial` is in window pixels.
+    pub(crate) fn presented(&mut self, window: ScreenRect, partial: Option<ScreenRect>) {
+        if self.state.is_empty() {
+            return;
+        }
+        self.echo = Some(Echo::of(window, partial));
+    }
+
+    /// The window is no longer looked at: say nothing until the next note, which
+    /// counts everything.
+    pub(crate) fn pause(&mut self) {
+        self.paused = true;
+        self.noted = None;
+        self.echo = None;
+    }
+
+    pub(crate) fn poll(&mut self, now: Instant) -> Vec<BackdropEvent> {
+        if self.paused {
+            return Vec::new();
+        }
+        self.state.poll(now)
+    }
+}
+
+/// What a calm history shows: window rect, monitor rect, frame size and whether it is blurred.
+pub(crate) type CalmPlace = (ScreenRect, ScreenRect, (u32, u32), bool);
+
+/// The window's calm glass without its GPU parts, kept apart from the renderer.
+#[derive(Default)]
+pub(crate) struct CalmState {
+    pub(crate) params: CalmParams,
+    pub(crate) place: Option<CalmPlace>,
+    /// Passes and offset of the blur the history last moved towards.
+    pub(crate) blur: (usize, f32),
+    pub(crate) last_run: Option<Instant>,
+    pub(crate) echo: Option<Echo>,
+}
+
+impl CalmState {
+    /// Returns `true` if anything changed.
+    pub(crate) fn set(&mut self, params: CalmParams) -> bool {
+        // By bits, so that a NaN given twice is no change.
+        let bits = |p: CalmParams| (p.seconds.to_bits(), p.hold);
+        if bits(self.params) == bits(params) {
+            return false;
+        }
+        if !params.is_on() {
+            *self = Self::default();
+        }
+        self.params = params;
+        true
+    }
+
+    /// Returns `true` if the history belongs to another place and has to go. A moved window
+    /// counts: the history is as large as the window and would smear along.
+    pub(crate) fn moved(&mut self, place: CalmPlace) -> bool {
+        self.place.replace(place) != Some(place)
+    }
+
+    /// Seconds to move the history by. At rest it equals the backdrop, so the time since
+    /// then must not count towards the next change.
+    pub(crate) fn dt(&mut self, now: Instant, settling: bool) -> f32 {
+        let last = self.last_run.replace(now);
+        last.filter(|_| settling).map_or(0.0, |last| {
+            now.saturating_duration_since(last).as_secs_f32()
+        })
+    }
+
+    /// Whether a new frame changed something behind the window. Our own present does not:
+    /// it would start the following anew for ever.
+    pub(crate) fn changed(
+        &mut self,
+        dirty: Option<&[TextureRegion]>,
+        window: ScreenRect,
+        monitor: ScreenRect,
+        size: (u32, u32),
+    ) -> bool {
+        let presented = Echo::take(&mut self.echo, monitor, size);
+        let halo = DEFAULT_BLUR_HALO_PX as f32;
+        let (width, height) = (window.width() as f32, window.height() as f32);
+        changed_in_window(dirty, window, monitor, &presented).is_none_or(|areas| {
+            areas.iter().any(|a| {
+                a.x < width + halo
+                    && a.x + a.width > -halo
+                    && a.y < height + halo
+                    && a.y + a.height > -halo
+            })
+        })
+    }
+
+    pub(crate) fn presented(&mut self, window: ScreenRect) {
+        if self.params.is_on() {
+            self.echo = Some(Echo::of(window, None));
+        }
+    }
+}
+
+/// The GPU parts of calm glass, made on the first calm draw.
+pub(crate) struct CalmGpu {
+    pub(crate) pass: CalmPass,
+    /// The window's part of the captured frame, for a look without blur.
+    pub(crate) part: Option<((u32, u32), ID3D11Texture2D, ID3D11ShaderResourceView)>,
+    #[cfg(test)]
+    pub(crate) shown: Option<ID3D11ShaderResourceView>,
+}
+
+impl CalmGpu {
+    pub(crate) fn new(device: &ID3D11Device) -> Result<Self, CaptureError> {
+        Ok(Self {
+            pass: CalmPass::new(device)?,
+            part: None,
+            #[cfg(test)]
+            shown: None,
+        })
+    }
+
+    /// Copies `region` of `source` into a texture of its own.
+    pub(crate) fn copy_part(
+        &mut self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        source: &ID3D11Texture2D,
+        region: TextureRegion,
+    ) -> Result<(ID3D11ShaderResourceView, (u32, u32)), CaptureError> {
+        let size = (region.width, region.height);
+        if self.part.as_ref().is_none_or(|(held, ..)| *held != size) {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            // SAFETY: `source` is a live texture.
+            unsafe { source.GetDesc(&mut desc) };
+            (desc.Width, desc.Height) = size;
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE.0 as u32;
+            desc.CPUAccessFlags = 0;
+            desc.MiscFlags = 0;
+            let mut texture = None;
+            // SAFETY: the captured frame's descriptor, resized, as a plain shader resource.
+            unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }
+                .map_err(|e| CaptureError::win("CreateTexture2D(calm part)", e))?;
+            let texture = texture.ok_or(CaptureError::Unsupported("calm part null"))?;
+            let mut view = None;
+            // SAFETY: `texture` has `D3D11_BIND_SHADER_RESOURCE`.
+            unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut view)) }
+                .map_err(|e| CaptureError::win("CreateShaderResourceView(calm part)", e))?;
+            let view = view.ok_or(CaptureError::Unsupported("calm part view null"))?;
+            self.part = Some((size, texture, view));
+        }
+        let (_, texture, view) = self
+            .part
+            .as_ref()
+            .ok_or(CaptureError::Unsupported("calm part missing"))?;
+        let area = D3D11_BOX {
+            left: region.x,
+            top: region.y,
+            front: 0,
+            right: region.x + region.width,
+            bottom: region.y + region.height,
+            back: 1,
+        };
+        // SAFETY: both textures are on this device with one format; `region` lies inside
+        // `source` and has the size of `texture`.
+        unsafe {
+            context.CopySubresourceRegion(texture, 0, 0, 0, 0, source, 0, Some(&area));
+        }
+        Ok((view.clone(), size))
+    }
+}

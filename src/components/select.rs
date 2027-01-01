@@ -1,5 +1,6 @@
 //! Liquid glass dropdown select control.
 
+use crate::KeyCode;
 use crate::components::UiRect;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
@@ -11,6 +12,8 @@ pub struct GlassSelect {
     options: Vec<String>,
     selected: usize,
     open: bool,
+    /// Selection when the dropdown last opened, restored by Escape.
+    opened_at: usize,
     open_spring: Spring1D,
 }
 
@@ -29,6 +32,7 @@ impl GlassSelect {
             options,
             selected,
             open: false,
+            opened_at: selected,
             open_spring: Spring1D::new(0.0, 26.0),
         }
     }
@@ -36,6 +40,9 @@ impl GlassSelect {
     /// Toggles the dropdown open state.
     pub fn toggle_open(&mut self) {
         self.open = !self.open;
+        if self.open {
+            self.opened_at = self.selected;
+        }
         self.open_spring
             .set_target(if self.open { 1.0 } else { 0.0 });
     }
@@ -49,10 +56,62 @@ impl GlassSelect {
         }
     }
 
+    /// Closed: Enter, Space, Down and Up open the dropdown. Open: Down and Up
+    /// move the selection, Home and End go to the ends, a character goes to the
+    /// next option starting with it (wrapping, case ignored), Enter and Space
+    /// close, Escape closes and restores the selection held at opening. Returns
+    /// the new index when the selection changed.
+    pub fn on_key(&mut self, key: KeyCode) -> Option<usize> {
+        if !self.open {
+            if matches!(
+                key,
+                KeyCode::Enter | KeyCode::Space | KeyCode::Down | KeyCode::Up
+            ) {
+                self.toggle_open();
+            }
+            return None;
+        }
+        let len = self.options.len();
+        let index = match key {
+            KeyCode::Down => (self.selected + 1).min(len - 1),
+            KeyCode::Up => self.selected.saturating_sub(1),
+            KeyCode::Home => 0,
+            KeyCode::End => len - 1,
+            KeyCode::Char(c) => (1..len)
+                .map(|step| (self.selected + step) % len)
+                .find(|&i| {
+                    self.options[i]
+                        .chars()
+                        .next()
+                        .is_some_and(|first| first.to_lowercase().eq(c.to_lowercase()))
+                })?,
+            KeyCode::Enter | KeyCode::Space => {
+                self.toggle_open();
+                return None;
+            }
+            KeyCode::Escape => {
+                self.toggle_open();
+                self.opened_at
+            }
+            _ => return None,
+        };
+        if index == self.selected {
+            return None;
+        }
+        self.selected = index;
+        Some(index)
+    }
+
     /// Returns whether the dropdown is open.
     #[must_use]
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// Returns the index of the selected option.
+    #[must_use]
+    pub fn selected(&self) -> usize {
+        self.selected
     }
 
     /// Returns the currently selected label.

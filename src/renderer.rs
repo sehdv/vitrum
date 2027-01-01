@@ -1,34 +1,41 @@
-//! End-to-end single-window glass renderer: WGC capture -> Dual-Kawase blur -> Vitrum glass
-//! pixel shader -> lower-target DirectComposition swap chain.
+//! End-to-end single-window glass renderer: WGC capture or a still source -> Dual-Kawase
+//! blur -> Vitrum glass pixel shader -> lower-target DirectComposition swap chain.
 
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Direct3D::D3D11_SRV_DIMENSION_TEXTURE2D;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device,
-    ID3D11DeviceContext, ID3D11ShaderResourceView, ID3D11Texture2D,
+    D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC_0, D3D11_TEX2D_SRV,
+    D3D11_TEXTURE2D_DESC, ID3D11Device, ID3D11DeviceContext, ID3D11ShaderResourceView,
+    ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
 
+use crate::backdrop::{BackdropArea, BackdropImage};
+use crate::backdrop_feed::{CalmGpu, CalmState, WatchFeed};
 use crate::blur::BlurPyramid;
-use crate::calm::{CalmParams, CalmPass};
+use crate::calm::CalmParams;
 use crate::d3d::SrvCache;
 use crate::dcomp::DirectCompPresenter;
 use crate::dirty::{DEFAULT_BLUR_HALO_PX, dirty_regions_intersect_window, union_window_dirty_rect};
 use crate::effects::{EffectClock, GlassEffects, GpuEffects};
 use crate::frame_bounds::visible_window_bounds;
-use crate::glass_shader::{GlassConstants, GlassPipeline};
+use crate::glass_shader::{GlassConstants, GlassOutline, GlassPipeline};
 use crate::gpu_timer::GpuTimer;
 use crate::lens::{LensBank, LensSpec};
 use crate::liquid::{GpuLiquid, LiquidParams};
 use crate::look::{GlassPreset, LookParams};
 use crate::presenter::window_uv_rect;
 use crate::quality::{QualityTier, scaled_blur_dimensions};
-use crate::sensor::{BackdropEvent, Changed, Watch, WatchId, WatchRect, WatchState};
+use crate::same_pixels::SamePixels;
+use crate::sensor::{BackdropEvent, Watch, WatchId};
 use crate::shape::{DropShadow, GlassShape};
+use crate::solid_backdrop::{SolidBackdrop, backdrop_views, needs_redraw};
 use crate::spring::Spring1D;
+use crate::still_source::StillSource;
 use crate::types::{
     CaptureConfig, CaptureError, CaptureMode, Hwnd, ScreenRect, TextureRegion,
     crop_screen_rect_to_texture,
@@ -106,6 +113,15 @@ impl LiquidState {
         moving
     }
 
+    /// Jumps presence to its target. Returns `true` if the shown value changed.
+    fn finish(&mut self) -> bool {
+        let target = self.presence.target;
+        // `gpu` shows an overshoot clamped.
+        let changed = self.presence.value.clamp(0.0, 1.0) != target;
+        self.presence.snap(target);
+        changed
+    }
+
     fn gpu(&self, lenses: &LensBank) -> GpuLiquid {
         // `to_gpu` clamps an overshooting presence.
         LiquidParams {
@@ -122,6 +138,8 @@ struct EffectState {
     effects: GlassEffects,
     clock: EffectClock,
     written: GpuEffects,
+    /// A solid pane shows no effects; their clock runs on.
+    solid: bool,
 }
 
 impl EffectState {
@@ -131,6 +149,7 @@ impl EffectState {
             clock: EffectClock::default(),
             // A new pipeline's buffer holds the default.
             written: GpuEffects::default(),
+            solid: false,
         }
     }
 
@@ -145,345 +164,89 @@ impl EffectState {
     /// Returns `true` if a new picture is due. A glass that is `gone` keeps time
     /// without one.
     fn step(&mut self, dt_secs: f32, gone: bool) -> bool {
-        self.clock.step(self.effects, dt_secs) && !gone
+        self.clock.step(self.effects, dt_secs) && !gone && !self.solid
     }
 
     /// The values to write before the next draw, if the buffer holds others.
     fn pending_write(&self) -> Option<GpuEffects> {
-        Some(self.clock.gpu(self.effects)).filter(|v| *v != self.written)
-    }
-}
-
-/// New frames after a present that may carry its echo: a frame already queued
-/// can come first.
-const ECHO_FRAMES: u8 = 2;
-
-/// Whether `parts`, all inside `target`, leave no pixel of it uncovered.
-fn covers(target: TextureRegion, parts: &[TextureRegion]) -> bool {
-    // A gap starts at the top of `target` or where a part ends, so only those rows are checked.
-    let rows = parts.iter().map(|p| p.y + p.height).chain([target.y]);
-    rows.filter(|&y| y < target.y + target.height).all(|y| {
-        let mut row: Vec<_> = parts
-            .iter()
-            .filter(|p| p.y <= y && y < p.y + p.height)
-            .collect();
-        row.sort_by_key(|p| p.x);
-        let reach = row.iter().fold(target.x, |reach, p| {
-            if p.x <= reach {
-                reach.max(p.x + p.width)
-            } else {
-                reach
-            }
-        });
-        reach >= target.x + target.width
-    })
-}
-
-/// A frame's changed areas in window pixels, without those that are the echo of
-/// presenting one of the `presented` rectangles (frame pixels). `None`: the
-/// frame reports no areas.
-///
-/// Windows reports a present as a change of exactly that rectangle, or of pieces
-/// that make it up when something else changed too.
-// shortcut: a real change of exactly such a rectangle looks the same and is
-// missed; only Windows could tell the two apart.
-fn changed_in_window(
-    dirty: Option<&[TextureRegion]>,
-    window: ScreenRect,
-    monitor: ScreenRect,
-    presented: &[TextureRegion],
-) -> Option<Vec<WatchRect>> {
-    let dirty = dirty?;
-    let mut echo = vec![false; dirty.len()];
-    for &rect in presented {
-        let inside = |a: &TextureRegion| {
-            a.x >= rect.x
-                && a.y >= rect.y
-                && a.x.saturating_add(a.width) <= rect.x + rect.width
-                && a.y.saturating_add(a.height) <= rect.y + rect.height
+        let shown = if self.solid {
+            GpuEffects::default()
+        } else {
+            self.clock.gpu(self.effects)
         };
-        let pieces: Vec<_> = dirty
-            .iter()
-            .copied()
-            .filter(|a| *a != rect && inside(a))
-            .collect();
-        // Pieces that do not make it up are changes of their own, also beside the whole.
-        let split = covers(rect, &pieces);
-        for (echo, a) in echo.iter_mut().zip(dirty) {
-            *echo |= *a == rect || split && inside(a);
-        }
-    }
-    let left = window.left.saturating_sub(monitor.left);
-    let top = window.top.saturating_sub(monitor.top);
-    Some(
-        dirty
-            .iter()
-            .zip(echo)
-            .filter(|(_, echo)| !echo)
-            .map(|(a, _)| WatchRect {
-                x: (i64::from(a.x) - i64::from(left)) as f32,
-                y: (i64::from(a.y) - i64::from(top)) as f32,
-                width: a.width as f32,
-                height: a.height as f32,
-            })
-            .collect(),
-    )
-}
-
-/// The presents whose echo is still to come, in screen pixels.
-struct Echo {
-    glass: ScreenRect,
-    partial: Option<ScreenRect>,
-    frames_left: u8,
-}
-
-impl Echo {
-    /// A present of the glass at `window`; `partial` is in window pixels.
-    fn of(window: ScreenRect, partial: Option<ScreenRect>) -> Self {
-        let partial = partial.map(|r| ScreenRect {
-            left: r.left.saturating_add(window.left),
-            top: r.top.saturating_add(window.top),
-            right: r.right.saturating_add(window.left),
-            bottom: r.bottom.saturating_add(window.top),
-        });
-        Self {
-            glass: window,
-            partial,
-            frames_left: ECHO_FRAMES,
-        }
-    }
-
-    /// The presented rectangles, in frame pixels, that the frame just arrived may repeat.
-    fn take(echo: &mut Option<Self>, monitor: ScreenRect, size: (u32, u32)) -> Vec<TextureRegion> {
-        let Some(echo) = echo.as_mut().filter(|echo| echo.frames_left > 0) else {
-            return Vec::new();
-        };
-        echo.frames_left -= 1;
-        [Some(echo.glass), echo.partial]
-            .into_iter()
-            .flatten()
-            .filter_map(|rect| crop_screen_rect_to_texture(rect, monitor, size.0, size.1))
-            .collect()
+        Some(shown).filter(|v| *v != self.written)
     }
 }
 
-/// The window's watches with what is needed to feed them from captured frames,
-/// kept apart like [`LiquidState`].
-#[derive(Default)]
-struct WatchFeed {
-    state: WatchState,
-    /// The window rect of the last note; `None` makes the next one count everything.
-    noted: Option<ScreenRect>,
-    echo: Option<Echo>,
-    paused: bool,
+/// What the glass draws over.
+enum Capture {
+    Monitor(MonitorCapture),
+    Still(StillSource),
 }
 
-impl WatchFeed {
-    /// Takes in the window rect and, if a new frame arrived, its changed areas,
-    /// monitor rect and size.
-    fn note(
-        &mut self,
-        now: Instant,
-        window: ScreenRect,
-        frame: Option<(Option<&[TextureRegion]>, ScreenRect, (u32, u32))>,
-    ) {
-        self.paused = false;
-        if self.state.is_empty() {
-            return;
+impl Capture {
+    fn device(&self) -> &ID3D11Device {
+        match self {
+            Self::Monitor(monitor) => monitor.device(),
+            Self::Still(still) => still.device(),
         }
-        let moved = self.noted != Some(window);
-        self.noted = Some(window);
-        let areas = frame.and_then(|(dirty, monitor, size)| {
-            let presented = Echo::take(&mut self.echo, monitor, size);
-            changed_in_window(dirty, window, monitor, &presented)
-        });
-        let changed = match &areas {
-            _ if moved => Changed::Everything,
-            Some(areas) => Changed::Areas(areas),
-            // A frame without areas, or no frame at all.
-            None if frame.is_some() => Changed::Everything,
-            None => return,
-        };
-        self.state
-            .note(now, (window.width(), window.height()), changed);
     }
 
-    /// Remembers a present of the glass at `window`; `partial` is in window pixels.
-    fn presented(&mut self, window: ScreenRect, partial: Option<ScreenRect>) {
-        if self.state.is_empty() {
-            return;
+    fn context(&self) -> &ID3D11DeviceContext {
+        match self {
+            Self::Monitor(monitor) => monitor.context(),
+            Self::Still(still) => still.context(),
         }
-        self.echo = Some(Echo::of(window, partial));
     }
 
-    /// The window is no longer looked at: say nothing until the next note, which
-    /// counts everything.
-    fn pause(&mut self) {
-        self.paused = true;
-        self.noted = None;
-        self.echo = None;
-    }
-
-    fn poll(&mut self, now: Instant) -> Vec<BackdropEvent> {
-        if self.paused {
-            return Vec::new();
-        }
-        self.state.poll(now)
-    }
-}
-
-/// What a calm history shows: window rect, monitor rect, frame size and whether it is blurred.
-type CalmPlace = (ScreenRect, ScreenRect, (u32, u32), bool);
-
-/// The window's calm glass without its GPU parts, kept apart like [`LiquidState`].
-#[derive(Default)]
-struct CalmState {
-    params: CalmParams,
-    place: Option<CalmPlace>,
-    /// Passes and offset of the blur the history last moved towards.
-    blur: (usize, f32),
-    last_run: Option<Instant>,
-    echo: Option<Echo>,
-}
-
-impl CalmState {
-    /// Returns `true` if anything changed.
-    fn set(&mut self, params: CalmParams) -> bool {
-        // By bits, so that a NaN given twice is no change.
-        let bits = |p: CalmParams| (p.seconds.to_bits(), p.hold);
-        if bits(self.params) == bits(params) {
-            return false;
-        }
-        if !params.is_on() {
-            *self = Self::default();
-        }
-        self.params = params;
-        true
-    }
-
-    /// Returns `true` if the history belongs to another place and has to go. A moved window
-    /// counts: the history is as large as the window and would smear along.
-    fn moved(&mut self, place: CalmPlace) -> bool {
-        self.place.replace(place) != Some(place)
-    }
-
-    /// Seconds to move the history by. At rest it equals the backdrop, so the time since
-    /// then must not count towards the next change.
-    fn dt(&mut self, now: Instant, settling: bool) -> f32 {
-        let last = self.last_run.replace(now);
-        last.filter(|_| settling).map_or(0.0, |last| {
-            now.saturating_duration_since(last).as_secs_f32()
-        })
-    }
-
-    /// Whether a new frame changed something behind the window. Our own present does not:
-    /// it would start the following anew for ever.
-    fn changed(
-        &mut self,
-        dirty: Option<&[TextureRegion]>,
-        window: ScreenRect,
-        monitor: ScreenRect,
-        size: (u32, u32),
-    ) -> bool {
-        let presented = Echo::take(&mut self.echo, monitor, size);
-        let halo = DEFAULT_BLUR_HALO_PX as f32;
-        let (width, height) = (window.width() as f32, window.height() as f32);
-        changed_in_window(dirty, window, monitor, &presented).is_none_or(|areas| {
-            areas.iter().any(|a| {
-                a.x < width + halo
-                    && a.x + a.width > -halo
-                    && a.y < height + halo
-                    && a.y + a.height > -halo
-            })
-        })
-    }
-
-    fn presented(&mut self, window: ScreenRect) {
-        if self.params.is_on() {
-            self.echo = Some(Echo::of(window, None));
+    fn readback_texture_region(
+        &self,
+        texture: &ID3D11Texture2D,
+        region: crate::types::TextureRegion,
+    ) -> Result<Vec<u8>, CaptureError> {
+        match self {
+            Self::Monitor(monitor) => monitor.readback_texture_region(texture, region),
+            Self::Still(still) => still.readback_texture_region(texture, region),
         }
     }
 }
 
-/// The GPU parts of calm glass, made on the first calm draw.
-struct CalmGpu {
-    pass: CalmPass,
-    /// The window's part of the captured frame, for a look without blur.
-    part: Option<((u32, u32), ID3D11Texture2D, ID3D11ShaderResourceView)>,
-    #[cfg(test)]
-    shown: Option<ID3D11ShaderResourceView>,
-}
-
-impl CalmGpu {
-    fn new(device: &ID3D11Device) -> Result<Self, CaptureError> {
-        Ok(Self {
-            pass: CalmPass::new(device)?,
-            part: None,
-            #[cfg(test)]
-            shown: None,
-        })
-    }
-
-    /// Copies `region` of `source` into a texture of its own.
-    fn copy_part(
-        &mut self,
-        device: &ID3D11Device,
-        context: &ID3D11DeviceContext,
-        source: &ID3D11Texture2D,
-        region: TextureRegion,
-    ) -> Result<(ID3D11ShaderResourceView, (u32, u32)), CaptureError> {
-        let size = (region.width, region.height);
-        if self.part.as_ref().is_none_or(|(held, ..)| *held != size) {
-            let mut desc = D3D11_TEXTURE2D_DESC::default();
-            // SAFETY: `source` is a live texture.
-            unsafe { source.GetDesc(&mut desc) };
-            (desc.Width, desc.Height) = size;
-            desc.Usage = D3D11_USAGE_DEFAULT;
-            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE.0 as u32;
-            desc.CPUAccessFlags = 0;
-            desc.MiscFlags = 0;
-            let mut texture = None;
-            // SAFETY: the captured frame's descriptor, resized, as a plain shader resource.
-            unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }
-                .map_err(|e| CaptureError::win("CreateTexture2D(calm part)", e))?;
-            let texture = texture.ok_or(CaptureError::Unsupported("calm part null"))?;
-            let mut view = None;
-            // SAFETY: `texture` has `D3D11_BIND_SHADER_RESOURCE`.
-            unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut view)) }
-                .map_err(|e| CaptureError::win("CreateShaderResourceView(calm part)", e))?;
-            let view = view.ok_or(CaptureError::Unsupported("calm part view null"))?;
-            self.part = Some((size, texture, view));
-        }
-        let (_, texture, view) = self
-            .part
-            .as_ref()
-            .ok_or(CaptureError::Unsupported("calm part missing"))?;
-        let area = D3D11_BOX {
-            left: region.x,
-            top: region.y,
-            front: 0,
-            right: region.x + region.width,
-            bottom: region.y + region.height,
-            back: 1,
-        };
-        // SAFETY: both textures are on this device with one format; `region` lies inside
-        // `source` and has the size of `texture`.
-        unsafe {
-            context.CopySubresourceRegion(texture, 0, 0, 0, 0, source, 0, Some(&area));
-        }
-        Ok((view.clone(), size))
-    }
+/// A view of the top level alone: an app may never have filled the smaller ones.
+fn top_level_view(
+    device: &ID3D11Device,
+    texture: &ID3D11Texture2D,
+) -> Result<ID3D11ShaderResourceView, CaptureError> {
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: `texture` is a live D3D11 texture.
+    unsafe { texture.GetDesc(&mut desc) };
+    let top = D3D11_SHADER_RESOURCE_VIEW_DESC {
+        Format: desc.Format,
+        ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
+        Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
+            Texture2D: D3D11_TEX2D_SRV {
+                MostDetailedMip: 0,
+                MipLevels: 1,
+            },
+        },
+    };
+    let mut view = None;
+    // SAFETY: a still source holds only single shader-readable 2D textures of typed formats.
+    unsafe { device.CreateShaderResourceView(texture, Some(&top), Some(&mut view)) }
+        .map_err(|e| CaptureError::win("CreateShaderResourceView(backdrop)", e))?;
+    view.ok_or(CaptureError::Unsupported("backdrop SRV null"))
 }
 
 /// Renders live liquid and frosted glass behind a single Win32 `HWND`.
 pub struct GlassRenderer {
     hwnd: Hwnd,
-    capture: MonitorCapture,
+    capture: Capture,
     blur: BlurPyramid,
     glass: GlassPipeline,
     dcomp: DirectCompPresenter,
     gpu_timer: GpuTimer,
     srv_cache: SrvCache,
+    /// The backdrop of the last drawn frame; `None` draws every echo.
+    same_pixels: Option<SamePixels>,
     options: GlassOptions,
     lenses: LensBank,
     liquid: LiquidState,
@@ -491,6 +254,8 @@ pub struct GlassRenderer {
     watches: WatchFeed,
     calm: CalmState,
     calm_gpu: Option<CalmGpu>,
+    solid: SolidBackdrop,
+    outline: GlassOutline,
     backdrop_luma: f32,
     cursor_px: Option<[f32; 2]>,
     last_frame: Option<CapturedFrame>,
@@ -513,11 +278,51 @@ impl GlassRenderer {
         }
         let win_rect = query_client_screen_rect(hwnd)?;
         let capture = MonitorCapture::start_for_window(Some(hwnd), capture_config)?;
+        Self::over(hwnd, win_rect, Capture::Monitor(capture), options)
+    }
+
+    /// Draws the glass over a picture instead of the screen; nothing is captured.
+    pub fn attach_image(
+        hwnd: Hwnd,
+        image: &BackdropImage,
+        area: BackdropArea,
+        options: GlassOptions,
+    ) -> Result<Self, CaptureError> {
+        let win_rect = query_client_screen_rect(hwnd)?;
+        let still = StillSource::from_image(image, area)?;
+        Self::over(hwnd, win_rect, Capture::Still(still), options)
+    }
+
+    /// Draws the glass over the app's own texture, on its device and immediate
+    /// context, so call the renderer only from the thread that uses that context.
+    /// The texture is never written; call [`Self::backdrop_changed`] after drawing
+    /// into it. A frame that is drawn clears the context's state, so set yours
+    /// again after [`Self::render_frame`]. Unusable textures are refused.
+    pub fn attach_texture(
+        hwnd: Hwnd,
+        texture: &ID3D11Texture2D,
+        area: BackdropArea,
+        options: GlassOptions,
+    ) -> Result<Self, CaptureError> {
+        let win_rect = query_client_screen_rect(hwnd)?;
+        let still = StillSource::from_texture(texture, area)?;
+        Self::over(hwnd, win_rect, Capture::Still(still), options)
+    }
+
+    fn over(
+        hwnd: Hwnd,
+        win_rect: ScreenRect,
+        capture: Capture,
+        options: GlassOptions,
+    ) -> Result<Self, CaptureError> {
         let device = capture.device();
         let dcomp = DirectCompPresenter::new(device, hwnd, win_rect.width(), win_rect.height())?;
         let gpu_timer = GpuTimer::new(device)?;
         let blur = BlurPyramid::new(device)?;
         let glass = GlassPipeline::new(device)?;
+        let same_pixels = SamePixels::new(device)
+            .inspect_err(|err| log::warn!("our own presents will redraw the glass: {err}"))
+            .ok();
         let now = Instant::now();
 
         Ok(Self {
@@ -528,6 +333,7 @@ impl GlassRenderer {
             dcomp,
             gpu_timer,
             srv_cache: SrvCache::new(6),
+            same_pixels,
             options,
             lenses: LensBank::new(),
             liquid: LiquidState::new(),
@@ -535,6 +341,8 @@ impl GlassRenderer {
             watches: WatchFeed::default(),
             calm: CalmState::default(),
             calm_gpu: None,
+            solid: SolidBackdrop::default(),
+            outline: GlassOutline::default(),
             backdrop_luma: 0.5,
             cursor_px: None,
             last_frame: None,
@@ -546,10 +354,34 @@ impl GlassRenderer {
         })
     }
 
-    /// Returns the active capture exclusion mode.
+    /// Returns the active capture exclusion mode, `Still` for a picture or texture.
     #[must_use]
     pub fn mode(&self) -> CaptureMode {
-        self.capture.mode()
+        match &self.capture {
+            Capture::Monitor(monitor) => monitor.mode(),
+            Capture::Still(_) => CaptureMode::Still,
+        }
+    }
+
+    /// Replaces the picture and its area. An error unless the glass is over a picture.
+    pub fn set_backdrop_image(
+        &mut self,
+        image: &BackdropImage,
+        area: BackdropArea,
+    ) -> Result<(), CaptureError> {
+        let Capture::Still(still) = &mut self.capture else {
+            return Err(CaptureError::Unsupported("the backdrop is the screen"));
+        };
+        still.set_image(image, area)
+    }
+
+    /// Makes the next [`Self::render_frame`] draw again, as after drawing into the
+    /// texture behind the glass.
+    pub fn backdrop_changed(&mut self) {
+        if let Capture::Still(still) = &mut self.capture {
+            still.mark_changed();
+        }
+        self.dirty = true;
     }
 
     /// Updates optical look parameters.
@@ -615,6 +447,24 @@ impl GlassRenderer {
         self.watches.pause();
     }
 
+    /// Shows a flat colour (`0.0..=1.0`) in place of the screen, or the screen
+    /// again with `None`.
+    pub fn set_solid_backdrop(&mut self, rgb: Option<[f32; 3]>) {
+        if self.solid.set(rgb) {
+            self.effects.solid = rgb.is_some();
+            self.dirty = true;
+        }
+    }
+
+    /// Sets the solid outline along the pane's edge; a new renderer has none.
+    pub(crate) fn set_outline(&mut self, outline: GlassOutline) {
+        if self.outline != outline {
+            self.outline = outline;
+            self.glass.set_outline(outline);
+            self.dirty = true;
+        }
+    }
+
     /// Sets or fades out a dynamic refractive lens (`slot` in `0..MAX_LENSES`).
     pub fn set_lens(&mut self, slot: usize, spec: Option<LensSpec>) {
         self.lenses.set(slot, spec);
@@ -641,7 +491,8 @@ impl GlassRenderer {
             let clamped = luma.clamp(0.0, 1.0);
             if (self.backdrop_luma - clamped).abs() > 0.005 {
                 self.backdrop_luma = clamped;
-                self.dirty = true;
+                // A solid pane takes its tone from its own colour.
+                self.dirty |= self.solid.rgb.is_none();
             }
         }
     }
@@ -652,22 +503,34 @@ impl GlassRenderer {
         self.lenses.is_animating() || self.liquid.is_animating()
     }
 
+    /// Jumps the lens and presence movements to their end; the next frame shows it.
+    pub(crate) fn finish_motion(&mut self) {
+        // Both must run, so no `||`.
+        self.dirty |= self.lenses.finish() | self.liquid.finish();
+    }
+
     /// Returns `true` if the underlying WGC capture item was closed by a display power-off or sleep event.
     #[must_use]
     pub fn is_capture_closed(&self) -> bool {
-        self.capture.is_closed()
+        matches!(&self.capture, Capture::Monitor(monitor) if monitor.is_closed())
     }
 
     /// Re-applies the window exclusion handle on the active WGC capture session.
     ///
     /// Windows 11 `SetWindowExclusionList` ignores windows that were hidden or cloaked when registered.
     pub fn sync_exclusions(&mut self) -> Result<(), CaptureError> {
-        self.capture.set_excluded_windows(&[self.hwnd])
+        match &mut self.capture {
+            Capture::Monitor(monitor) => monitor.set_excluded_windows(&[self.hwnd]),
+            Capture::Still(_) => Ok(()),
+        }
     }
 
     /// Requests a minimum WGC capture interval (`IGraphicsCaptureSession5`).
     pub fn set_min_update_interval(&self, interval: Duration) -> bool {
-        self.capture.set_min_update_interval(interval)
+        match &self.capture {
+            Capture::Monitor(monitor) => monitor.set_min_update_interval(interval),
+            Capture::Still(_) => false,
+        }
     }
 
     /// Releases temporary DXGI driver-managed GPU allocations while idle.
@@ -686,22 +549,44 @@ impl GlassRenderer {
         self.gpu_timer.try_poll(self.capture.context())
     }
 
-    /// Reads back a tiny 4x4 (64-byte) sample from the deepest blur mip (or captured frame)
+    /// Reads back a tiny 4x4 (64-byte) sample from the deepest blur mip (or, without blur, from
+    /// the captured frame behind the window)
     /// for ultra-fast backdrop luminance and dominant-color estimation.
+    /// Over a picture without blur it is the texels behind a 4x4 pixel square, more when shrunk.
     pub fn sample_tiny_backdrop_bgra(&self) -> Option<Vec<u8>> {
-        let (tex, (w, h)) = if let Some((tex, dim)) = self.blur.smallest_mip() {
-            (tex, dim)
+        let mip = self.blur.smallest_mip();
+        if mip.is_none()
+            && let Capture::Still(still) = &self.capture
+        {
+            // The middle of the picture need not be behind the window.
+            let window = self.last_window_rect?;
+            let middle = |start: i32, side: u32| start.saturating_add(side as i32 / 2 - 2);
+            let centre = ScreenRect::from_xywh(
+                middle(window.left, window.width()),
+                middle(window.top, window.height()),
+                4,
+                4,
+            );
+            let frame = self.last_frame.as_ref()?;
+            let (_, pixels) = still.readback_screen_rect(frame, centre).ok()?;
+            return Some(pixels);
+        }
+        let (tex, region) = if let Some((tex, (width, height))) = mip {
+            let level = TextureRegion {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            };
+            (tex, centre_sample(level))
         } else {
             let frame = self.last_frame.as_ref()?;
-            (frame.texture(), (frame.width(), frame.height()))
-        };
-        let sw = w.clamp(1, 4);
-        let sh = h.clamp(1, 4);
-        let region = crate::types::TextureRegion {
-            x: (w.saturating_sub(sw)) / 2,
-            y: (h.saturating_sub(sh)) / 2,
-            width: sw,
-            height: sh,
+            let region = reading_region(
+                self.last_window_rect?,
+                frame.monitor_rect(),
+                (frame.width(), frame.height()),
+            )?;
+            (frame.texture(), region)
         };
         self.capture.readback_texture_region(tex, region).ok()
     }
@@ -733,14 +618,30 @@ impl GlassRenderer {
         let bounds_changed = self.last_window_rect != Some(win_rect);
 
         let mut got_new_frame = false;
-        if let Some(frame) = self.capture.try_latest_frame()? {
-            self.last_frame = Some(frame);
-            got_new_frame = true;
-        } else if self.last_frame.is_none()
-            && let Some(timeout) = wait_timeout
-        {
-            self.last_frame = Some(self.capture.next_frame(timeout)?);
-            got_new_frame = true;
+        match &mut self.capture {
+            Capture::Monitor(monitor) => {
+                if let Some(frame) = monitor.try_latest_frame()? {
+                    self.last_frame = Some(frame);
+                    got_new_frame = true;
+                } else if self.last_frame.is_none()
+                    && let Some(timeout) = wait_timeout
+                {
+                    self.last_frame = Some(monitor.next_frame(timeout)?);
+                    got_new_frame = true;
+                }
+            }
+            Capture::Still(still) => {
+                let area = still.area_for(win_rect).ok_or(CaptureError::EmptyRegion)?;
+                if let Some(frame) = still.try_latest_frame(win_rect)? {
+                    self.last_frame = Some(frame);
+                    // Stays set until drawn: a still source hands a change out once.
+                    self.dirty |= self.solid.rgb.is_none();
+                }
+                // A moved window gets no new frame, but its area moves with it.
+                if let Some(frame) = &mut self.last_frame {
+                    frame.set_area(area);
+                }
+            }
         }
 
         // Before any early return: the watches also work while nothing is drawn.
@@ -754,7 +655,12 @@ impl GlassRenderer {
             }),
         );
 
-        let calm_on = self.calm.params.is_on();
+        let solid = self.solid.rgb.is_some();
+        if solid {
+            // What the history shows is out of date once the screen comes back.
+            self.calm.place = None;
+        }
+        let calm_on = self.calm.params.is_on() && !solid;
         let changed = calm_on
             && new_frame.is_some_and(|f| {
                 let size = (f.width(), f.height());
@@ -765,7 +671,7 @@ impl GlassRenderer {
             calm.pass.note_new_backdrop();
         }
 
-        if !got_new_frame && !bounds_changed && !self.dirty && !animating {
+        if !needs_redraw(got_new_frame, solid, bounds_changed, self.dirty, animating) {
             return Ok(false);
         }
 
@@ -790,6 +696,30 @@ impl GlassRenderer {
         {
             return Ok(false);
         }
+        // A still source brings no frame of our own present, so there is nothing to compare.
+        let behind = match &self.capture {
+            Capture::Monitor(_) => behind_window(
+                win_rect,
+                frame.monitor_rect(),
+                (frame.width(), frame.height()),
+            ),
+            Capture::Still(_) => None,
+        };
+        // Our own present brings a new frame; over an unchanged backdrop, drawing it again would
+        // present and bring the next one.
+        if got_new_frame
+            && static_layout
+            && may_be_echo(
+                frame.dirty_regions(),
+                win_rect,
+                frame.monitor_rect(),
+                (frame.width(), frame.height()),
+            )
+            && let (Some(same_pixels), Some(region)) = (&self.same_pixels, behind)
+            && same_pixels.same(self.capture.context(), frame.texture(), region)
+        {
+            return Ok(false);
+        }
         // A calm picture changes all over, so it is presented whole.
         let present_dirty_rect = if got_new_frame && static_layout && !calm_on {
             union_window_dirty_rect(
@@ -807,39 +737,48 @@ impl GlassRenderer {
         let win_h = win_rect.height().max(1);
         let device = self.capture.device().clone();
         let context = self.capture.context().clone();
+        if matches!(self.capture, Capture::Still(_)) {
+            // The app's leftovers on its context must not reach our draws.
+            // SAFETY: `context` is live.
+            unsafe { context.ClearState() };
+        }
         self.dcomp.resize(&device, win_w, win_h)?;
 
-        let uv_rect = window_uv_rect(
-            win_rect,
-            frame.monitor_rect(),
-            (frame.width(), frame.height()),
-        )
+        // shortcut: no mipmaps, so a picture shrunk far more than 2x can alias, and
+        // the blur's first pass steps by source texels; prefilter the picture if it shows.
+        let uv_rect = match &self.capture {
+            Capture::Monitor(_) => window_uv_rect(
+                win_rect,
+                frame.monitor_rect(),
+                (frame.width(), frame.height()),
+            ),
+            Capture::Still(still) => still.uv_rect(win_rect),
+        }
         .ok_or(CaptureError::EmptyRegion)?;
 
-        let sharp_srv = self.srv_cache.get_or_create(&device, frame.texture())?;
-        let resolved_look = self.options.look.resolve(self.backdrop_luma);
-        let blur_passes = self.options.quality.clamp_passes(resolved_look.blur_passes);
-        let blur_base = scaled_blur_dimensions(win_w, win_h, self.options.quality);
+        let screen_srv = match &self.capture {
+            Capture::Monitor(_) => self.srv_cache.get_or_create(&device, frame.texture())?,
+            // Not cached, so a replaced picture's texture is let go at once.
+            Capture::Still(_) => top_level_view(&device, frame.texture())?,
+        };
+        let (options, resolved_look) = self.solid.pane(self.options, self.backdrop_luma);
+        let blur_passes = options.quality.clamp_passes(resolved_look.blur_passes);
+        let blur_base = scaled_blur_dimensions(win_w, win_h, options.quality);
 
         self.gpu_timer.begin(&context);
-        let mut blur_size = None;
-        let blur_srv = if blur_passes == 0 {
-            self.blur.clear_last_depth();
-            sharp_srv.clone()
-        } else {
-            let (srv, _, size) = self.blur.run(
-                &device,
-                &context,
-                &sharp_srv,
-                (frame.width(), frame.height()),
-                uv_rect,
-                blur_base,
-                blur_passes,
-                resolved_look.blur_offset,
-            )?;
-            blur_size = Some(size);
-            srv.clone()
-        };
+        let (sharp_srv, blur_srv) = backdrop_views(
+            &mut self.solid,
+            &mut self.blur,
+            &device,
+            &context,
+            &screen_srv,
+            (frame.width(), frame.height()),
+            uv_rect,
+            blur_base,
+            blur_passes,
+            resolved_look.blur_offset,
+        )?;
+        let blur_size = self.blur.output_size();
 
         // Calm glass reads its history for both pictures. It holds only the window's part,
         // stretched over the window as the live pictures are, so the shader reads all of it.
@@ -881,21 +820,21 @@ impl GlassRenderer {
             (sharp_srv, blur_srv, uv_rect)
         };
 
-        let resolved_shape = self.options.shape.resolve(win_w, win_h);
+        let resolved_shape = options.shape.resolve(win_w, win_h);
         let (gpu_lenses, lens_count) = self.lenses.pack_gpu();
         let constants = GlassConstants::build(
             self.dcomp.size(),
             uv_rect,
             resolved_shape,
-            self.options.shadow,
+            options.shadow,
             resolved_look,
             gpu_lenses,
             lens_count,
             self.cursor_px,
-            self.options.cursor_sheen,
+            options.cursor_sheen,
             self.started_at.elapsed().as_secs_f32(),
         )
-        .with_surface(self.options.look.surface.to_gpu())
+        .with_surface(options.look.surface.to_gpu())
         .with_liquid(self.liquid.gpu(&self.lenses));
 
         let rtv = self.dcomp.backbuffer_rtv()?;
@@ -917,12 +856,82 @@ impl GlassRenderer {
         self.dcomp.present_dirty(present_dirty_rect)?;
         self.watches.presented(win_rect, present_dirty_rect);
         self.calm.presented(win_rect);
+        if let (Some(same_pixels), Some(region)) = (&mut self.same_pixels, behind) {
+            same_pixels.keep(&context, frame.texture(), region);
+        }
 
         self.last_window_rect = Some(win_rect);
         self.has_rendered_once = true;
         self.dirty = false;
         Ok(true)
     }
+}
+
+/// Whether a new frame may be only the echo of our present: every listed area in reach of the
+/// window lies inside it. Without a list it may be one too.
+fn may_be_echo(
+    dirty: Option<&[TextureRegion]>,
+    win_rect: ScreenRect,
+    monitor_rect: ScreenRect,
+    (width, height): (u32, u32),
+) -> bool {
+    let Some(areas) = dirty else {
+        return true;
+    };
+    let Some(win) = crop_screen_rect_to_texture(win_rect, monitor_rect, width, height) else {
+        return false;
+    };
+    areas.iter().all(|area| {
+        let inside = area.x >= win.x
+            && area.y >= win.y
+            && area.x.saturating_add(area.width) <= win.x + win.width
+            && area.y.saturating_add(area.height) <= win.y + win.height;
+        inside
+            || !dirty_regions_intersect_window(
+                Some(std::slice::from_ref(area)),
+                win_rect,
+                monitor_rect,
+                (width, height),
+                DEFAULT_BLUR_HALO_PX,
+            )
+    })
+}
+
+/// The part of a captured frame the glass shows: behind the window and its blur margin.
+fn behind_window(
+    window: ScreenRect,
+    monitor: ScreenRect,
+    (width, height): (u32, u32),
+) -> Option<TextureRegion> {
+    let margin = DEFAULT_BLUR_HALO_PX as i32;
+    let reach = ScreenRect {
+        left: window.left.saturating_sub(margin),
+        top: window.top.saturating_sub(margin),
+        right: window.right.saturating_add(margin),
+        bottom: window.bottom.saturating_add(margin),
+    };
+    crop_screen_rect_to_texture(reach, monitor, width, height)
+}
+
+/// The middle of `area`, at most 4x4 pixels.
+fn centre_sample(area: TextureRegion) -> TextureRegion {
+    let width = area.width.min(4);
+    let height = area.height.min(4);
+    TextureRegion {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    }
+}
+
+/// Where to read the brightness in a captured frame: the middle of the part behind the window.
+fn reading_region(
+    window: ScreenRect,
+    monitor: ScreenRect,
+    (width, height): (u32, u32),
+) -> Option<TextureRegion> {
+    crop_screen_rect_to_texture(window, monitor, width, height).map(centre_sample)
 }
 
 fn client_rect_to_screen_rect(
@@ -977,6 +986,14 @@ fn query_client_screen_rect(hwnd: Hwnd) -> Result<ScreenRect, CaptureError> {
 }
 
 #[cfg(test)]
+#[path = "tests/selfcheck_echo.rs"]
+mod selfcheck_echo;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_solid_backdrop.rs"]
+mod selfcheck_solid_backdrop;
+
+#[cfg(test)]
 #[path = "tests/selfcheck_liquid_state.rs"]
 mod selfcheck_liquid_state;
 
@@ -993,8 +1010,184 @@ mod selfcheck_watch_feed;
 mod selfcheck_calm_renderer;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_finish_motion.rs"]
+mod selfcheck_finish_motion;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_still_renderer.rs"]
+mod selfcheck_still_renderer;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_outline_renderer.rs"]
+mod selfcheck_outline_renderer;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_solid_fill.rs"]
+mod selfcheck_solid_fill;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_effects_solid.rs"]
+mod selfcheck_effects_solid;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn may_be_echo_only_when_every_area_in_reach_lies_inside_the_window() {
+        let xywh = ScreenRect::from_xywh;
+        let a = region;
+        let mon = xywh(0, 0, 1920, 1080);
+        // Frame pixels 100..300 on both axes, in reach 68..332.
+        let win = xywh(100, 100, 200, 200);
+        let clipped = xywh(-50, 100, 200, 200);
+        let left_mon = xywh(-1920, -100, 1920, 1080);
+        let on_left = xywh(-1820, 0, 200, 200);
+        #[rustfmt::skip]
+        let cases: &[(ScreenRect, ScreenRect, &[TextureRegion], bool)] = &[
+            (win, mon, &[], true),
+            (win, mon, &[a(100, 100, 200, 200)], true),
+            (win, mon, &[a(100, 100, 200, 50), a(100, 150, 200, 150)], true),
+            (win, mon, &[a(150, 150, 1, 1)], true),
+            (win, mon, &[a(100, 100, 1, 1), a(299, 299, 1, 1)], true),
+            // Out of reach, also next to it.
+            (win, mon, &[a(500, 500, 10, 10)], true),
+            (win, mon, &[a(332, 150, 5, 5), a(63, 150, 5, 5)], true),
+            (win, mon, &[a(100, 100, 200, 200), a(500, 500, 10, 10)], true),
+            // One pixel over each edge.
+            (win, mon, &[a(99, 150, 2, 1)], false),
+            (win, mon, &[a(150, 99, 1, 2)], false),
+            (win, mon, &[a(299, 150, 2, 1)], false),
+            (win, mon, &[a(150, 299, 1, 2)], false),
+            // Only in the margin.
+            (win, mon, &[a(68, 150, 1, 1)], false),
+            (win, mon, &[a(331, 150, 1, 1)], false),
+            (win, mon, &[a(150, 68, 1, 1)], false),
+            (win, mon, &[a(150, 331, 1, 1)], false),
+            (win, mon, &[a(100, 100, 200, 200), a(80, 80, 1, 1)], false),
+            (win, mon, &[a(0, 0, 1920, 1080)], false),
+            (win, mon, &[a(150, 150, u32::MAX, u32::MAX)], false),
+            // Cut by the monitor edge, and a monitor left of the primary one.
+            (clipped, mon, &[a(0, 150, 150, 10)], true),
+            (clipped, mon, &[a(149, 150, 2, 1)], false),
+            (on_left, left_mon, &[a(100, 100, 200, 200)], true),
+            (on_left, left_mon, &[a(99, 100, 1, 1)], false),
+        ];
+        for &(win, monitor, areas, expected) in cases {
+            let got = may_be_echo(Some(areas), win, monitor, (1920, 1080));
+            assert_eq!(got, expected, "{win:?} {areas:?}");
+        }
+        // A frame without a list, after a possible drop.
+        assert!(may_be_echo(None, win, mon, (1920, 1080)));
+    }
+
+    /// Half-open spans on one axis, as plain integers.
+    fn meet(a: (i64, i64), b: (i64, i64)) -> bool {
+        a.0 < b.1 && b.0 < a.1
+    }
+
+    #[test]
+    fn selfcheck_echo_rule_and_region_match_interval_arithmetic() {
+        let (width, height) = (200u32, 160u32);
+        let offsets = [-33i64, -32, -31, -1, 0, 1, 31, 32, 33];
+        let mut checked = 0u32;
+        for (left, top, w, h) in [
+            (50, 40, 80, 60),
+            (0, 0, 200, 160),
+            (0, 0, 1, 1),
+            (199, 159, 1, 1),
+            (-20, 40, 50, 60),
+            (170, 140, 80, 60),
+            (40, -10, 60, 30),
+        ] {
+            // A monitor away from the origin.
+            let monitor = ScreenRect::from_xywh(-500, 70, 200, 160);
+            let win = ScreenRect::from_xywh(left - 500, top + 70, w, h);
+            let (left, top, w, h) = (i64::from(left), i64::from(top), i64::from(w), i64::from(h));
+            let inner = (
+                (left.max(0), (left + w).min(200)),
+                (top.max(0), (top + h).min(160)),
+            );
+            let reach = (
+                ((left - 32).max(0), (left + w + 32).min(200)),
+                ((top - 32).max(0), (top + h + 32).min(160)),
+            );
+            let got = behind_window(win, monitor, (width, height)).expect("on the monitor");
+            let got_spans = (
+                (i64::from(got.x), i64::from(got.x + got.width)),
+                (i64::from(got.y), i64::from(got.y + got.height)),
+            );
+            assert_eq!(got_spans, reach, "{win:?}");
+            // Starts and ends on and around each edge of the window.
+            let spans = |(lo, hi): (i64, i64)| {
+                let points: Vec<i64> = offsets
+                    .iter()
+                    .flat_map(|o| [lo + o, hi + o])
+                    .filter(|&p| p >= 0)
+                    .collect();
+                let mut spans = Vec::new();
+                for &start in &points {
+                    spans.extend(
+                        points
+                            .iter()
+                            .filter(|&&end| end > start)
+                            .map(|&end| (start, end)),
+                    );
+                }
+                spans.sort_unstable();
+                spans.dedup();
+                spans
+            };
+            let (xs, ys) = (spans(inner.0), spans(inner.1));
+            for x in xs.iter().step_by(3) {
+                for y in ys.iter().step_by(3) {
+                    let area = region(
+                        x.0 as u32,
+                        y.0 as u32,
+                        (x.1 - x.0) as u32,
+                        (y.1 - y.0) as u32,
+                    );
+                    let inside = x.0 >= inner.0.0
+                        && x.1 <= inner.0.1
+                        && y.0 >= inner.1.0
+                        && y.1 <= inner.1.1;
+                    let expected = inside || !(meet(*x, reach.0) && meet(*y, reach.1));
+                    // Alone, and after an area that is fine.
+                    let good = region(
+                        inner.0.0 as u32,
+                        inner.1.0 as u32,
+                        (inner.0.1 - inner.0.0) as u32,
+                        (inner.1.1 - inner.1.0) as u32,
+                    );
+                    for areas in [vec![area], vec![good, area], vec![area, good]] {
+                        let got = may_be_echo(Some(&areas), win, monitor, (width, height));
+                        assert_eq!(got, expected, "{win:?} {areas:?}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 20_000, "{checked}");
+    }
+
+    #[test]
+    fn behind_window_is_the_window_with_the_blur_margin_inside_the_frame() {
+        let xywh = ScreenRect::from_xywh;
+        let mon = xywh(0, 0, 1920, 1080);
+        #[rustfmt::skip]
+        let cases = [
+            (xywh(100, 100, 200, 200), mon, Some(region(68, 68, 264, 264))),
+            (xywh(0, 0, 200, 200), mon, Some(region(0, 0, 232, 232))),
+            (xywh(1720, 880, 200, 200), mon, Some(region(1688, 848, 232, 232))),
+            (mon, mon, Some(region(0, 0, 1920, 1080))),
+            (xywh(-1820, 0, 200, 200), xywh(-1920, -100, 1920, 1080), Some(region(68, 68, 264, 264))),
+            (xywh(5000, 0, 200, 200), mon, None),
+        ];
+        for (win, monitor, expected) in cases {
+            let got = behind_window(win, monitor, (1920, 1080));
+            assert_eq!(got, expected, "{win:?}");
+        }
+    }
 
     #[test]
     fn glass_options_defaults_to_liquid_preset_with_cursor_sheen() {
@@ -1014,5 +1207,187 @@ mod tests {
         assert_eq!(rect.bottom, 696);
         assert_eq!(rect.width(), 1280);
         assert_eq!(rect.height(), 720);
+    }
+
+    const fn region(x: u32, y: u32, width: u32, height: u32) -> TextureRegion {
+        TextureRegion {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn reading_region_is_the_middle_of_the_part_behind_the_window() {
+        let xywh = ScreenRect::from_xywh;
+        let mon = xywh(0, 0, 1920, 1080);
+        let left_mon = xywh(-1920, -100, 1920, 1080);
+        let full = (1920, 1080);
+        #[rustfmt::skip]
+        let cases = [
+            (xywh(0, 0, 100, 100), mon, full, region(48, 48, 4, 4)),
+            (xywh(1820, 0, 100, 100), mon, full, region(1868, 48, 4, 4)),
+            (xywh(0, 980, 100, 100), mon, full, region(48, 1028, 4, 4)),
+            (xywh(1820, 980, 100, 100), mon, full, region(1868, 1028, 4, 4)),
+            // Partly off each edge.
+            (xywh(-60, 500, 100, 100), mon, full, region(18, 548, 4, 4)),
+            (xywh(500, -60, 100, 100), mon, full, region(548, 18, 4, 4)),
+            (xywh(1880, 500, 100, 100), mon, full, region(1898, 548, 4, 4)),
+            (xywh(500, 1040, 100, 100), mon, full, region(548, 1058, 4, 4)),
+            (xywh(-1820, 0, 100, 100), left_mon, full, region(148, 148, 4, 4)),
+            // Smaller than the sample.
+            (xywh(10, 20, 1, 100), mon, full, region(10, 68, 1, 4)),
+            (xywh(10, 20, 100, 1), mon, full, region(58, 20, 4, 1)),
+            (xywh(10, 20, 3, 2), mon, full, region(10, 20, 3, 2)),
+            (xywh(10, 20, 4, 4), mon, full, region(10, 20, 4, 4)),
+            (xywh(-99, 500, 100, 100), mon, full, region(0, 548, 1, 4)),
+            // Window filling the monitor, or covering it.
+            (mon, mon, full, region(958, 538, 4, 4)),
+            (xywh(-50, -50, 2020, 1180), mon, full, region(958, 538, 4, 4)),
+            (xywh(0, 0, 1367, 769), xywh(0, 0, 1367, 769), (1367, 769), region(681, 382, 4, 4)),
+            (xywh(0, 0, 3, 2), xywh(0, 0, 3, 2), (3, 2), region(0, 0, 3, 2)),
+            // Frame size differs from the monitor: clamped, not scaled.
+            (mon, mon, (1280, 720), region(638, 358, 4, 4)),
+            (xywh(1200, 100, 200, 100), mon, (1280, 720), region(1238, 148, 4, 4)),
+            (xywh(100, 100, 200, 100), mon, (3840, 2160), region(198, 148, 4, 4)),
+        ];
+        for (win, monitor, frame, expected) in cases {
+            let got = reading_region(win, monitor, frame);
+            assert_eq!(got, Some(expected), "{win:?} {monitor:?} {frame:?}");
+            let part = crop_screen_rect_to_texture(win, monitor, frame.0, frame.1)
+                .expect("window overlaps the frame");
+            assert!(expected.x >= part.x && expected.y >= part.y);
+            assert!(expected.x + expected.width <= part.x + part.width);
+            assert!(expected.y + expected.height <= part.y + part.height);
+            assert!(expected.x + expected.width <= frame.0);
+            assert!(expected.y + expected.height <= frame.1);
+        }
+    }
+
+    /// One axis, counted pixel by pixel: start and length of the sample, if any pixel is covered.
+    fn counted_axis(origin: i32, frame: u32, start: i32, len: i32) -> Option<(u32, u32)> {
+        let covered: Vec<u32> = (0..frame)
+            .filter(|&i| {
+                let screen = i64::from(origin) + i64::from(i);
+                screen >= i64::from(start) && screen < i64::from(start) + i64::from(len)
+            })
+            .collect();
+        let size = covered.len().min(4);
+        let first = covered.get((covered.len() - size) / 2)?;
+        Some((*first, size as u32))
+    }
+
+    #[test]
+    fn selfcheck_reading_region_matches_pixel_counting_on_each_axis() {
+        let mut checked = 0;
+        for origin in [-9, 0, 5] {
+            for frame in [0, 1, 2, 3, 4, 5, 6, 9] {
+                for offset in -12..=12 {
+                    for len in 0..=14 {
+                        let start = origin + offset;
+                        let part = counted_axis(origin, frame, start, len);
+                        // The other axis is a fixed 6 pixel window in a 6 pixel frame.
+                        let wide = reading_region(
+                            ScreenRect::from_xywh(start, 0, len, 6),
+                            ScreenRect::from_xywh(origin, 0, 9, 6),
+                            (frame, 6),
+                        );
+                        let tall = reading_region(
+                            ScreenRect::from_xywh(0, start, 6, len),
+                            ScreenRect::from_xywh(0, origin, 6, 9),
+                            (6, frame),
+                        );
+                        let case = (origin, frame, start, len);
+                        assert_eq!(wide, part.map(|(x, w)| region(x, 1, w, 4)), "x {case:?}");
+                        assert_eq!(tall, part.map(|(y, h)| region(1, y, 4, h)), "y {case:?}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 3 * 8 * 25 * 15);
+    }
+
+    #[test]
+    fn selfcheck_reading_region_stays_inside_the_frame_for_extreme_rects() {
+        let edges = [
+            i32::MIN,
+            i32::MIN + 1,
+            -1920,
+            -1,
+            0,
+            1,
+            1920,
+            i32::MAX - 1,
+            i32::MAX,
+        ];
+        let frames = [0, 1, 4, 1920, u32::MAX];
+        let mut checked = 0;
+        for left in edges {
+            for right in edges {
+                for origin in edges {
+                    for frame in frames {
+                        let window = ScreenRect {
+                            left,
+                            top: left,
+                            right,
+                            bottom: right,
+                        };
+                        let monitor = ScreenRect::from_xywh(origin, origin, 1920, 1080);
+                        if let Some(got) = reading_region(window, monitor, (frame, frame)) {
+                            let case = (left, right, origin, frame);
+                            assert!((1..=4).contains(&got.width), "{case:?} {got:?}");
+                            assert!((1..=4).contains(&got.height), "{case:?} {got:?}");
+                            assert!(u64::from(got.x) + u64::from(got.width) <= u64::from(frame));
+                            assert!(u64::from(got.y) + u64::from(got.height) <= u64::from(frame));
+                            assert!(right > left, "{case:?} {got:?}");
+                        }
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 9 * 9 * 9 * 5);
+    }
+
+    #[test]
+    fn selfcheck_reading_region_keeps_the_old_block_for_a_mip_or_a_filled_monitor() {
+        let sides = || (1..=40).chain([135, 240, 1079, 1080, 1367, 1920, 3840]);
+        let mut checked = 0;
+        for w in sides() {
+            for h in sides() {
+                // The formula sample_tiny_backdrop_bgra used before this change.
+                let (sw, sh) = (w.clamp(1, 4), h.clamp(1, 4));
+                let old = region((w - sw) / 2, (h - sh) / 2, sw, sh);
+                assert_eq!(centre_sample(region(0, 0, w, h)), old, "mip {w}x{h}");
+                let mon = ScreenRect::from_xywh(-7, 11, w as i32, h as i32);
+                assert_eq!(reading_region(mon, mon, (w, h)), Some(old), "full {w}x{h}");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 47 * 47);
+    }
+
+    #[test]
+    fn reading_region_is_none_without_overlap() {
+        let xywh = ScreenRect::from_xywh;
+        let mon = xywh(0, 0, 1920, 1080);
+        let full = (1920, 1080);
+        let cases = [
+            (xywh(-100, 0, 100, 100), full),
+            (xywh(1920, 0, 100, 100), full),
+            (xywh(0, -100, 100, 100), full),
+            (xywh(0, 1080, 100, 100), full),
+            (xywh(-5000, -5000, 100, 100), full),
+            (xywh(10, 10, 0, 100), full),
+            (xywh(10, 10, 100, 0), full),
+            (mon, (0, 1080)),
+            (mon, (1920, 0)),
+            (xywh(1500, 100, 100, 100), (1280, 720)),
+        ];
+        for (win, frame) in cases {
+            assert_eq!(reading_region(win, mon, frame), None, "{win:?} {frame:?}");
+        }
     }
 }

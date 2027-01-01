@@ -11,6 +11,7 @@ permissions:
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: always
+  RUST_LOG: vitrum=info
 
 jobs:
   lint:
@@ -55,7 +56,10 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Rust clippy (-D warnings)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --keep-going -- -D warnings
+          cargo clippy --workspace --all-targets --keep-going --features raw-window-handle -- -D warnings
+        shell: bash
 
   test:
     name: test (${{ matrix.suite }})
@@ -70,13 +74,18 @@ jobs:
               cargo test --lib types:: &&
               cargo test --lib shape:: &&
               cargo test --lib spring:: &&
+              cargo test --lib momentum:: &&
+              cargo test --lib scroll:: &&
               cargo test --lib easing:: &&
+              cargo test --lib keyframes:: &&
               cargo test --lib color:: &&
               cargo test --lib layout:: &&
               cargo test --lib frame_bounds:: &&
               cargo test --lib hit_region:: &&
               cargo test --lib dpi:: &&
               cargo test --lib surface:: &&
+              cargo test --lib press:: &&
+              cargo test --lib focus:: &&
               cargo test --lib liquid:: &&
               cargo test --lib effects::
           - suite: shaders-and-gpu
@@ -91,7 +100,8 @@ jobs:
               cargo test --lib luma:: &&
               cargo test --lib vibrancy:: &&
               cargo test --lib contrast:: &&
-              cargo test --lib grid_reader::
+              cargo test --lib grid_reader:: &&
+              cargo test --lib same_pixels::
           - suite: capture-and-present
             cmd: >-
               cargo test --lib wgc:: &&
@@ -123,9 +133,12 @@ jobs:
               cargo test --lib keybind:: &&
               cargo test --lib interop:: &&
               cargo test --lib snapshot:: &&
+              cargo test --lib still_source:: &&
               cargo test --lib components::
+          - suite: capi
+            cmd: cargo test -p vitrum-capi
           - suite: integration-and-docs
-            cmd: cargo test --tests && cargo test --doc
+            cmd: cargo test --tests && cargo test --doc && cargo test --features raw-window-handle --test selfcheck_raw_window_handle
     steps:
       - uses: actions/checkout@v4
 

@@ -28,12 +28,18 @@ Measured on Windows 11 24H2 (`cargo +stable run --release --example bench_glass`
   - Up to **16 spring-animated refractive `Lens` pills** composited in the same single pass.
   - **Liquid shapes** (`VitrumEngine::set_liquid` with `LiquidParams`): lenses that flow together when they come close, squircle lenses, a radius for each corner of the pane, a frost gradient (`FrostFade`) and a fade of the whole glass (`presence`). `cargo run --example m11_liquid` shows them.
   - **Moving light on the glass** (`VitrumEngine::set_effects` with `GlassEffects`): a thin film with the colours of a soap bubble, light as on the floor of a pool, and grain that changes like film stock. Five ready-made sets (`PEARL`, `SOAP_FILM`, `OIL_SLICK`, `POOL`, `FILM_GRAIN`); at speed 0 they stand still and cost no redraw. `cargo run --example m12_effects` shows them.
+- **Motion**: touch-like movement without a UI framework: `Momentum` (flick, glide and stop), `rubber_band`, `VelocityTracker`, `Scroller` (one scrolling axis with drag, wheel and bounce), `PressDeform` (a lens that leans towards the touch), and `Keyframes` with `stagger_delay`. Buttons and the carousel use them.
 - **Windows 11 Native Integration, HDR & Resilience**: `SystemGlassPrefs` (live theme, transparency, high-contrast, animations, DWM accent), per-monitor HDR10 luminance via `IDXGIOutput6` + ACES/Reinhard tone mapping, DWM corner preference (`Win11` rounding) & immersive dark frame helpers, Oklab perceptual interpolation, WCAG 2.1 adaptive foreground text palette, Per-Monitor DPI helpers, `GlassTheme` bundles, and DXGI device-lost recovery.
-- **64 Interactive Liquid Glass UI Components + `GlassScene` & Layout Helpers** (`vitrum::components`, `vitrum::layout_stack`, `vitrum::ShortcutRegistry`):
-  - **Core Controls**: `GlassButton`, `GlassSegmentedTabs`, `GlassSwitch`, `GlassSlider`, `GlassRangeSlider`, `GlassStepper`, `GlassPillInput`, `GlassSearchPill`, `GlassColorSwatch`, `GlassBadge`, `GlassChipGroup`, `GlassProgress`, `GlassGauge`, `GlassCheckbox`, `GlassRadioGroup`, `GlassSelect`, `GlassTagInput`, `GlassDial`, `GlassRating`, `GlassCompareSlider`, `GlassContrastSlider`.
-  - **Navigation & Chrome**: `GlassTitleBar`, `GlassDock`, `GlassNavbar`, `GlassSidebar`, `GlassTabStrip`, `GlassStatusBar`, `GlassSheetTabs`, `GlassBreadcrumb`, `GlassCommandBar`, `GlassSplitPane`, `GlassFloatingToolbar`, `GlassPagination`, `GlassTreeRow`.
-  - **Overlays & Menus**: `GlassModal`, `GlassDrawer`, `GlassPopover`, `GlassContextBar`, `GlassRadialMenu`, `GlassTooltip`, `GlassToast`, `GlassNotificationStack`, `GlassVolumeHud`, `GlassActionSheet`, `GlassBottomSheet`, `GlassAlertBanner`, `GlassSpotlight`.
-  - **Cards, Media & Scene**: `GlassCard`, `GlassMediaCard`, `GlassAvatarRing`, `GlassAccordion`, `GlassCarousel`, `GlassTimeline`, `GlassFab`, `GlassCalendarPill`, `GlassChatBubble`, `GlassEmptyState`, `GlassKeycap`, `GlassMetricTile`, `GlassMiniPlayer`, `GlassShimmer`, `GlassStatPill`, `GlassStatusPill`, `GlassWaveform`, `GlassScene`.
+- **From C, C# and other languages**: the `vitrum-capi` crate builds a DLL with a C header (`crates/vitrum-capi/include/vitrum.h`) and a C# file, with looks, shapes, lenses, liquid corners and effects. Programs to copy from are in `examples/c` and `examples/csharp`.
+- **Any Rust window**: with the feature `raw-window-handle`, glass attaches to every window type that implements `HasWindowHandle` (winit, tao and others).
+- **Keyboard control**: `on_key(KeyCode)` on the controls that react to a pointer, with the keys users know from Windows. `FocusManager` keeps the Tab order, moves by arrow keys and draws the focus ring.
+- **Glass over pictures and your own drawing**: the backdrop can be a picture (`BackdropImage`, from pixels, a file or the desktop wallpaper) or the app's own Direct3D 11 texture (`GlassRenderer::attach_texture`) in place of the captured screen. `VitrumEngine::set_fallback_image` keeps the glass where Windows allows no capture. `cargo run --example m14_picture` shows it.
+- **Accessibility**: with `VitrumEngine::set_follow_system_prefs(true)` the glass follows the Windows settings: solid panes with transparency off or in high contrast, no movement with animations off. Every control describes itself to screen readers (`Accessible`), and `AccessWindow` offers an `AccessTree` of them through UI Automation (AccessKit). `cargo run --example m13_access` shows it.
+- **73 Interactive Liquid Glass UI Components + `GlassScene` & Layout Helpers** (`vitrum::components`, `vitrum::layout_stack`, `vitrum::ShortcutRegistry`):
+  - **Core Controls**: `GlassButton`, `GlassSegmentedTabs`, `GlassSwitch`, `GlassSlider`, `GlassRangeSlider`, `GlassStepper`, `GlassPillInput`, `GlassSearchPill`, `GlassColorSwatch`, `GlassBadge`, `GlassChipGroup`, `GlassProgress`, `GlassGauge`, `GlassCheckbox`, `GlassRadioGroup`, `GlassSelect`, `GlassTagInput`, `GlassDial`, `GlassRating`, `GlassCompareSlider`, `GlassContrastSlider`, `GlassToggleGroup`, `GlassCodeInput`, `GlassCombobox`, `GlassTextArea`, `GlassSpinner`. Text fields share `TextEdit`: caret, selection, undo and clipboard.
+  - **Navigation & Chrome**: `GlassTitleBar`, `GlassDock`, `GlassNavbar`, `GlassSidebar`, `GlassTabStrip`, `GlassStatusBar`, `GlassSheetTabs`, `GlassBreadcrumb`, `GlassCommandBar`, `GlassSplitPane`, `GlassFloatingToolbar`, `GlassPagination`, `GlassTreeRow`, `GlassMenuBar`.
+  - **Overlays & Menus**: `GlassModal`, `GlassDrawer`, `GlassPopover`, `GlassContextBar`, `GlassRadialMenu`, `GlassTooltip`, `GlassToast`, `GlassNotificationStack`, `GlassVolumeHud`, `GlassActionSheet`, `GlassBottomSheet`, `GlassAlertBanner`, `GlassSpotlight`, `GlassMenu` (with submenus).
+  - **Cards, Media & Scene**: `GlassCard`, `GlassMediaCard`, `GlassAvatarRing`, `GlassAccordion`, `GlassCarousel`, `GlassTimeline`, `GlassFab`, `GlassCalendarPill`, `GlassChatBubble`, `GlassEmptyState`, `GlassKeycap`, `GlassMetricTile`, `GlassMiniPlayer`, `GlassShimmer`, `GlassStatPill`, `GlassStatusPill`, `GlassWaveform`, `GlassScrollArea`, `GlassTable`, `GlassScene`.
 
 ## Quick Start
 
@@ -79,8 +85,8 @@ println!("luma={:.2}, contrast={:.1}", reading.luma, palette.contrast_ratio);
 | `Rain` | 0.12 | 0.16 | 0.55 | 0.20 | Auto | Rain |
 | `Antique` | 0.03 | 0.10 | 0.50 | 0.16 | Auto | Antique |
 | `Opal` | 0.90 | 0.46 | 0.20 | 0.06 | Light | Smooth |
-| `SeaGlass` | 0.66 | 0.36 | 0.34 | 0.12 | Auto | Smooth |
-| `Cobalt` | 0.10 | 0.42 | 0.66 | 0.34 | Dark | Smooth |
+| `SeaGlass` | 0.66 | 0.50 | 0.34 | 0.12 | Auto | Smooth |
+| `Cobalt` | 0.10 | 0.58 | 0.66 | 0.34 | Dark | Smooth |
 
 Any look can carry a relief. `scale_px` is the size of one pattern period in physical pixels (`4..=400`), `depth` runs from `0.0` (flat) to `1.0`, and `angle_deg` rotates the pattern. High contrast or disabled transparency forces flat glass when a look goes through `effective_look_for_prefs`.
 

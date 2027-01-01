@@ -52,6 +52,12 @@ impl GlassProgress {
         self.mode = ProgressMode::Indeterminate;
     }
 
+    /// Returns the mode last set; a determinate value is the target, not the animated fill.
+    #[must_use]
+    pub fn mode(&self) -> ProgressMode {
+        self.mode
+    }
+
     /// Advances spring or shimmer sweep by `dt_secs`. Returns `true` while animating.
     pub fn step(&mut self, dt_secs: f32) -> bool {
         match self.mode {

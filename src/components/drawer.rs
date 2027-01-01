@@ -1,6 +1,7 @@
 //! Edge-docked slide-in liquid-glass drawer (`Left`, `Right`, `Top`, `Bottom`).
 
 use crate::components::{PointerEvent, UiRect, finite_or};
+use crate::keybind::KeyCode;
 use crate::lens::LensSpec;
 use crate::spring::Spring1D;
 
@@ -55,6 +56,15 @@ impl GlassDrawer {
             return true;
         }
         false
+    }
+
+    /// Escape dismisses an open drawer. Returns `true` if dismissed.
+    pub fn on_key(&mut self, key: KeyCode) -> bool {
+        if !self.open || key != KeyCode::Escape {
+            return false;
+        }
+        self.set_open(false);
+        true
     }
 
     /// Advances the slide spring by `dt_secs`. Returns `true` while sliding.

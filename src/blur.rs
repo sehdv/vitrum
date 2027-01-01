@@ -228,6 +228,12 @@ impl BlurPyramid {
         self.last_depth = 0;
     }
 
+    /// The size of the picture the last [`Self::run`] gave; `None` when nothing was blurred.
+    pub(crate) fn output_size(&self) -> Option<(u32, u32)> {
+        let top = self.levels.first().filter(|_| self.last_depth > 0)?;
+        Some((top.width, top.height))
+    }
+
     pub(crate) fn smallest_mip(&self) -> Option<(&ID3D11Texture2D, (u32, u32))> {
         self.levels
             .get(self.last_depth.checked_sub(1)?)
