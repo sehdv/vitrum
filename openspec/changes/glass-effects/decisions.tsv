@@ -1,0 +1,5 @@
+time	what	why	evidence	result
+2026-12-30	Own shader buffer at b1	GlassConstants is locked at 960 bytes	src/tests/selfcheck_corners.rs:304	no change to locked tests
+2026-12-30	No change to the engine's sleep rule	the worker wakes every 33 ms or sooner	src/engine.rs compute_worker_sleep	30 Hz is enough for slow movement
+2026-12-31	Film colour is col + 0.75*a*(r*r - col)	The written formula contradicted its own limits	units of the film effect	too strong over light backdrops, open
+2026-12-31	Engine tests moved to src/tests/engine.rs	engine.rs passed the limit of 1500 lines	scripts/lint-quality.mjs	same test names before and after

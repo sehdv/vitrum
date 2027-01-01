@@ -83,7 +83,8 @@ jobs:
               cargo test --lib surface:: &&
               cargo test --lib press:: &&
               cargo test --lib focus:: &&
-              cargo test --lib liquid::
+              cargo test --lib liquid:: &&
+              cargo test --lib effects::
           - suite: shaders-and-gpu
             cmd: >-
               cargo test --lib d3d:: &&

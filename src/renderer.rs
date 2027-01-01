@@ -20,6 +20,7 @@ use crate::blur::BlurPyramid;
 use crate::d3d::SrvCache;
 use crate::dcomp::DirectCompPresenter;
 use crate::dirty::{DEFAULT_BLUR_HALO_PX, dirty_regions_intersect_window, union_window_dirty_rect};
+use crate::effects::{EffectClock, GlassEffects, GpuEffects};
 use crate::frame_bounds::visible_window_bounds;
 use crate::glass_shader::{GlassConstants, GlassOutline, GlassPipeline};
 use crate::gpu_timer::GpuTimer;
@@ -92,6 +93,11 @@ impl LiquidState {
         true
     }
 
+    /// Faded away and at rest, so nothing on the pane can be seen.
+    fn is_gone(&self) -> bool {
+        !self.is_animating() && self.presence.value <= 0.0
+    }
+
     fn is_animating(&self) -> bool {
         self.presence.value != self.presence.target || self.presence.velocity != 0.0
     }
@@ -119,6 +125,57 @@ impl LiquidState {
             ..self.params
         }
         .to_gpu(lenses.packed_mask(self.params.merge_slots))
+    }
+}
+
+/// The window's effects with their clock and the values the shader buffer
+/// holds, kept apart like [`LiquidState`].
+struct EffectState {
+    effects: GlassEffects,
+    clock: EffectClock,
+    written: GpuEffects,
+    /// A solid pane shows no effects; their clock runs on.
+    solid: bool,
+    /// The pane shows no grain, so moving it changes nothing.
+    grainless: bool,
+}
+
+impl EffectState {
+    fn new() -> Self {
+        Self {
+            effects: GlassEffects::default(),
+            clock: EffectClock::default(),
+            // A new pipeline's buffer holds the default.
+            written: GpuEffects::default(),
+            solid: false,
+            grainless: false,
+        }
+    }
+
+    /// Returns `true` if anything changed.
+    fn set(&mut self, effects: GlassEffects) -> bool {
+        let effects = effects.sanitized();
+        let changed = self.effects != effects;
+        self.effects = effects;
+        changed
+    }
+
+    /// Returns `true` if a new picture is due. A glass that is `gone` keeps time
+    /// without one.
+    fn step(&mut self, dt_secs: f32, gone: bool) -> bool {
+        let mut effects = self.effects;
+        effects.grain_motion &= !self.grainless;
+        self.clock.step(effects, dt_secs) && !gone && !self.solid
+    }
+
+    /// The values to write before the next draw, if the buffer holds others.
+    fn pending_write(&self) -> Option<GpuEffects> {
+        let shown = if self.solid {
+            GpuEffects::default()
+        } else {
+            self.clock.gpu(self.effects)
+        };
+        Some(shown).filter(|v| *v != self.written)
     }
 }
 
@@ -340,6 +397,7 @@ pub struct GlassRenderer {
     options: GlassOptions,
     lenses: LensBank,
     liquid: LiquidState,
+    effects: EffectState,
     solid: SolidBackdrop,
     outline: GlassOutline,
     backdrop_luma: f32,
@@ -419,6 +477,7 @@ impl GlassRenderer {
             options,
             lenses: LensBank::new(),
             liquid: LiquidState::new(),
+            effects: EffectState::new(),
             solid: SolidBackdrop::default(),
             outline: GlassOutline::default(),
             backdrop_luma: 0.5,
@@ -491,10 +550,34 @@ impl GlassRenderer {
         }
     }
 
+    /// Sets the window's effects. Moving ones redraw at their own slow pace.
+    pub fn set_effects(&mut self, effects: GlassEffects) {
+        if self.effects.set(effects) {
+            self.dirty = true;
+        }
+    }
+
+    /// The effects it holds, for the tests.
+    #[cfg(test)]
+    pub(crate) fn held_effects(&self) -> GlassEffects {
+        self.effects.effects
+    }
+
+    /// The time the effects have reached.
+    pub(crate) fn effect_clock(&self) -> EffectClock {
+        self.effects.clock
+    }
+
+    /// Takes over the time from the renderer before this one.
+    pub(crate) fn set_effect_clock(&mut self, clock: EffectClock) {
+        self.effects.clock = clock;
+    }
+
     /// Shows a flat colour (`0.0..=1.0`) in place of the screen, or the screen
     /// again with `None`.
     pub fn set_solid_backdrop(&mut self, rgb: Option<[f32; 3]>) {
         if self.solid.set(rgb) {
+            self.effects.solid = rgb.is_some();
             self.dirty = true;
         }
     }
@@ -643,6 +726,12 @@ impl GlassRenderer {
         if self.liquid.step(dt) {
             self.dirty = true;
         }
+        let grain = self.options.look.resolve(self.backdrop_luma).grain;
+        // The shader's own test for drawing grain.
+        self.effects.grainless = grain * self.liquid.presence.value.clamp(0.0, 1.0) <= 0.001;
+        if self.effects.step(dt, self.liquid.is_gone()) {
+            self.dirty = true;
+        }
         let win_rect = query_client_screen_rect(self.hwnd)?;
         let bounds_changed = self.last_window_rect != Some(win_rect);
 
@@ -772,6 +861,10 @@ impl GlassRenderer {
 
         let rtv = self.dcomp.backbuffer_rtv()?;
         self.dcomp.discard_backbuffer(&context);
+        if let Some(value) = self.effects.pending_write() {
+            self.glass.set_effects(&context, &value)?;
+            self.effects.written = value;
+        }
         self.glass.draw(
             &context,
             rtv,
@@ -851,6 +944,10 @@ mod selfcheck_solid_backdrop;
 mod selfcheck_liquid_state;
 
 #[cfg(test)]
+#[path = "tests/selfcheck_effect_state.rs"]
+mod selfcheck_effect_state;
+
+#[cfg(test)]
 #[path = "tests/selfcheck_finish_motion.rs"]
 mod selfcheck_finish_motion;
 
@@ -865,6 +962,14 @@ mod selfcheck_outline_renderer;
 #[cfg(test)]
 #[path = "tests/selfcheck_solid_fill.rs"]
 mod selfcheck_solid_fill;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_effects_solid.rs"]
+mod selfcheck_effects_solid;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_grain_due.rs"]
+mod selfcheck_grain_due;
 
 #[cfg(test)]
 mod tests {

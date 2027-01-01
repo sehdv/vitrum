@@ -107,7 +107,11 @@ cbuffer GlassConstants : register(b0) {
     GpuLens lenses[MAX_LENSES];
 };
 
-// b1 is left to the effect constants.
+cbuffer EffectConstants : register(b1) {
+    float4 effect_film;  // x = strength, y = thickness in nm, z = variation, w = phase
+    float4 effect_light; // x = caustics, y = scale_px, z = grain frame
+};
+
 cbuffer OutlineConstants : register(b2) {
     float4 outline; // rgb = colour, w = width in px; 0 = none
 };
@@ -540,6 +544,34 @@ float3 draw_lens(
     return alpha >= 1.0 ? l_col : lerp(col, l_col, alpha);
 }
 
+// Water light at `q`, in cells: it lies on the borders between moving cells.
+float water_light(float2 q, float phase) {
+    const float T = 6.2831853;
+    // Bend the plane, so that the borders curve.
+    q += 0.12 * sin(T * float2(q.y * 0.55 + 0.13, q.x * 0.5 + 0.41) + float2(phase, -phase))
+        + 0.06 * sin(T * float2(q.y * 1.1 - q.x * 0.4, q.x * 1.2 + q.y * 0.3)
+            + float2(-2.0 * phase, 2.0 * phase));
+    // shortcut: 3 x 3 cells can miss a point two cells away, a rare step over 24 of 255 far out
+    // on panes beyond 4K at scale 140; loop 5 x 5 if one shows.
+    float2 base = floor(q);
+    float sum = 0.0;
+    float most = 0.0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            float2 cell = base + float2(x, y);
+            float3 h = relief_hash(cell).xyz;
+            // Whole turns per phase close the loop.
+            float turn = h.z < 0.5 ? phase : -phase;
+            float2 at = cell + 0.5 + 0.4 * sin(T * h.xy + turn + float2(0.0, 1.3));
+            float e = exp(-16.0 * distance(q, at));
+            sum += e;
+            most = max(most, e);
+        }
+    }
+    // 0 at a point, largest where several cells are equally near.
+    return pow(max(1.5 * (1.0 - most / sum), 0.0), 1.6);
+}
+
 float4 ps_glass(PsIn i) : SV_Target {
     // Presence scales the whole effect; the pane's alpha stays.
     float presence = liquid.w;
@@ -629,6 +661,31 @@ float4 ps_glass(PsIn i) : SV_Target {
         col = apply_saturation(col, saturation);
         col = lerp(col, tint_rgb_and_time.xyz, tint_alpha);
 
+        // Water light, around its mean of 0.104 over a large area.
+        [branch]
+        if (effect_light.x > 0.0) {
+            float s = effect_light.x * liquid.w;
+            float g = water_light(p / effect_light.y, effect_film.w) - 0.104;
+            col = saturate(col * (1.0 + 0.9 * s * g) + 0.10 * s * max(g, 0.0));
+        }
+
+        // Thin film: R = sin^2(2 pi n d cos_t / lambda) over a slowly varying thickness d.
+        [branch]
+        if (effect_film.x > 0.0) {
+            float ph = effect_film.w;
+            // Waves of 110, 170 and 250 px; whole multiples of the phase close the loop.
+            float wave = (sin(dot(p, float2(0.053675, 0.019536)) + ph)
+                + sin(dot(p, float2(-0.028313, 0.023757)) - 2.0 * ph)
+                + sin(dot(p, float2(-0.004364, -0.024751)) + 3.0 * ph)) / 3.0;
+            float nm = effect_film.y * (1.0 + effect_film.z * wave);
+            float sin_t = 0.9 * edge_t / 1.33;
+            float3 r = sin(6.2831853 * 1.33 * nm * sqrt(1.0 - sin_t * sin_t)
+                / float3(630.0, 532.0, 465.0));
+            float a = effect_film.x * liquid.w * (0.18 + 0.62 * edge_t * edge_t);
+            // Towards the film's own colours, so it shows on every backdrop, grey ones too.
+            col = col + 0.75 * a * (r * r - col);
+        }
+
         // Directional top-left warm key + subtle bottom-right cool bounce rim + Schlick Fresnel.
         float rim_band = smoothstep(-2.2, 0.0, d) * smoothstep(0.8, -0.4, d);
         float bevel_glow = smoothstep(-shape_params.z * 0.65, 0.0, d);
@@ -649,7 +706,9 @@ float4 ps_glass(PsIn i) : SV_Target {
 
         // Subtle zero-banding micro-grain for creamy frosted glass.
         if (grain > 0.001) {
-            float noise = (ign(px) - 0.5) * grain;
+            // shortcut: frame 0 keeps the finer `ign` texture, so one frame in 64 looks a little different.
+            float n = effect_light.z > 0.5 ? relief_hash(px + float2(0.0, 4099.0 * effect_light.z)).x : ign(px);
+            float noise = (n - 0.5) * grain;
             col = saturate(col + noise);
         }
 
