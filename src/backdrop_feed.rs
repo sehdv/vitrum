@@ -209,6 +209,7 @@ type NewFrame<'a> = (Option<&'a [TextureRegion]>, ScreenRect, (u32, u32));
 
 impl WatchFeed {
     /// Takes in the window rect and a new frame, if one arrived.
+    #[cfg(test)]
     pub(crate) fn note(&mut self, now: Instant, window: ScreenRect, frame: Option<NewFrame>) {
         self.note_with(now, window, frame, None);
     }

@@ -11,6 +11,7 @@ use super::tests::{
 };
 use super::*;
 use crate::sensor::{BackdropEventKind, WatchRect, WatchState};
+use std::collections::BTreeMap;
 
 const PATIENT: Duration = Duration::from_secs(5);
 const STILL: BackdropEventKind = BackdropEventKind::Still;

@@ -1,73 +1,33 @@
-//! Attack tests for the last-reading rule in `engine.rs`.
+//! Attack tests for the rule in `engine.rs` that samples until the reading has settled.
 
 use super::engine_window::window_without_renderer;
 use super::*;
 
-/// The frost-free gates of `GlassRenderer`, which needs a window: `set_backdrop_luma` and `set_look`.
-struct Gates {
-    luma: f32,
-    look: LookParams,
+fn bgra([r, g, b]: [u8; 3]) -> [u8; 4] {
+    [b, g, r, 255]
 }
 
-impl Gates {
-    fn apply(&mut self, luma: f32, look: Option<LookParams>) -> bool {
-        let mut dirty = false;
-        if (self.luma - luma).abs() > 0.005 {
-            self.luma = luma;
-            dirty = true;
-        }
-        if let Some(look) = look
-            && self.look != look
-        {
-            self.look = look;
-            dirty = true;
-        }
-        dirty
+fn with_vibrancy(vibrancy: f32) -> Looks {
+    Looks {
+        vibrancy,
+        ..tests::settings()
     }
 }
 
-/// Reads a still backdrop until no further frame is drawn. Returns samples and final reading.
-fn settle(from: [u8; 3], to: [u8; 3], look: LookParams, strength: f32) -> (usize, BackdropReading) {
-    let bgra = |[r, g, b]: [u8; 3]| [b, g, r, 255];
-    let mut tracker = BackdropTracker::default();
-    let first = tracker.ingest_bgra(&bgra(from));
-    let mut gates = Gates {
-        luma: first.luma,
-        look: apply_vibrancy(look, first, strength),
-    };
-    let mut rule = SampleRule::default();
-    let (mut frame, mut samples, mut dirty) = (1_u64, 0_usize, true);
-    while dirty && samples < 500 {
-        frame += 1;
-        if !rule.drawn(frame) {
-            assert!(!rule.idle(Duration::ZERO));
-            assert!(rule.idle(QUIET_GAP), "frame {frame} is never read");
-        }
-        rule.read();
+/// Samples a still backdrop until the reading has settled. Returns the number of samples.
+fn settle(win: &mut ManagedWindow, from: [u8; 3], to: [u8; 3], looks: &Looks) -> usize {
+    win.tracker = BackdropTracker::default();
+    win.tracker.ingest_bgra(&bgra(from));
+    win.settled = false;
+    let mut samples = 0;
+    while !win.settled {
+        ingest_sample(win, looks, Some(&bgra(to)));
         samples += 1;
-        let previous = tracker.reading();
-        let reading = tracker.ingest_bgra(&bgra(to));
-        dirty = gates.apply(
-            reading.luma,
-            vibrant_look(look, previous, reading, strength),
-        );
+        let look = win.options.look;
+        assert!(samples <= 30, "{from:?}->{to:?} never settles: {look:?}");
     }
-    assert!(
-        !dirty,
-        "{from:?}->{to:?} strength {strength} still draws after {samples} samples: {look:?}"
-    );
-    (samples, tracker.reading())
-}
-
-trait PartialEqSelf {
-    /// `false` for a look that holds a NaN.
-    fn partial_eq_self(&self) -> bool;
-}
-
-impl PartialEqSelf for LookParams {
-    fn partial_eq_self(&self) -> bool {
-        !format!("{self:?}").contains("NaN")
-    }
+    win.sent.clear();
+    samples
 }
 
 fn corners() -> Vec<[u8; 3]> {
@@ -111,87 +71,25 @@ fn looks() -> Vec<LookParams> {
 }
 
 #[test]
-fn every_event_order_follows_the_rule() {
-    #[derive(Clone, Copy)]
-    enum Event {
-        Draw { read_ok: bool },
-        Tick { since: Duration, read_ok: bool },
-    }
-    let tick = |since, read_ok| Event::Tick { since, read_ok };
-    let events = [
-        Event::Draw { read_ok: true },
-        Event::Draw { read_ok: false },
-        tick(Duration::ZERO, true),
-        tick(Duration::from_nanos(99_999_999), true),
-        tick(Duration::from_millis(100), true),
-        tick(Duration::from_millis(100), false),
-        tick(Duration::MAX, true),
-    ];
+fn every_grey_step_settles_at_the_new_backdrop() {
+    let mut win = window_without_renderer(2);
+    let looks = with_vibrancy(0.0);
     let mut cases = 0;
-    for start in [0_u64, 5, 13] {
-        for mut code in 0..7_u32.pow(7) {
-            cases += 1;
-            let order = code;
-            let mut rule = SampleRule::default();
-            let mut frame = start;
-            // Spec: a drawn frame stays unread until a successful read or one idle try.
-            let mut unread = false;
-            for step in 0..7 {
-                match events[(code % 7) as usize] {
-                    Event::Draw { read_ok } => {
-                        frame += 1;
-                        let due = rule.drawn(frame);
-                        assert_eq!(due, frame == 1 || frame.is_multiple_of(8), "frame {frame}");
-                        unread = !(due && read_ok);
-                        if due && read_ok {
-                            rule.read();
-                        }
-                    }
-                    Event::Tick { since, read_ok } => {
-                        let due = rule.idle(since);
-                        let want = unread && since >= Duration::from_millis(100);
-                        assert_eq!(due, want, "start {start} order {order} step {step}");
-                        if due {
-                            unread = false;
-                            if read_ok {
-                                rule.read();
-                            }
-                        }
-                    }
-                }
-                code /= 7;
-            }
-        }
-    }
-    assert_eq!(cases, 3 * 823_543);
-}
-
-#[test]
-fn cadence_is_unchanged_up_to_the_last_frame_number() {
-    for frame in (1..=4096_u64).chain(u64::MAX - 16..=u64::MAX) {
-        let due = SampleRule::default().drawn(frame);
-        assert_eq!(due, frame == 1 || frame.is_multiple_of(8), "frame {frame}");
-    }
-}
-
-#[test]
-fn every_grey_step_settles_near_the_new_backdrop() {
-    let mut cases = 0;
-    let mut longest = 0;
     for from in 0..=255_u8 {
         for to in 0..=255_u8 {
             cases += 1;
-            let (samples, reading) = settle([from; 3], [to; 3], LookParams::default(), 0.0);
-            longest = longest.max(samples);
+            settle(&mut win, [from; 3], [to; 3], &looks);
+            let reading = win.tracker.reading();
             let off = (reading.luma - f32::from(to) / 255.0).abs();
-            assert!(off <= 0.005 / 0.22 + 1e-6, "{from}->{to}: off by {off}");
+            assert!(off <= 0.005, "{from}->{to}: off by {off}");
         }
     }
     assert_eq!(cases, 65_536);
-    println!("longest grey settle: {longest}");
-    assert!(longest <= 17, "{longest}");
+    settle(&mut win, [0; 3], [255; 3], &looks);
+    assert!(win.tracker.reading().prefers_light_ui);
 }
 
+/// A look with a NaN never equals itself, so handing it on again would redraw forever.
 #[test]
 fn every_look_and_strength_comes_to_rest() {
     let strengths = [
@@ -206,51 +104,88 @@ fn every_look_and_strength_comes_to_rest() {
         f32::INFINITY,
     ];
     let mut cases = 0;
-    let mut longest = 0;
     for look in looks() {
+        let mut win = window_without_renderer(2);
+        win.options.look = look;
         for strength in strengths {
+            let settings = with_vibrancy(strength);
             for from in corners() {
                 for to in corners() {
                     cases += 1;
-                    longest = longest.max(settle(from, to, look, strength).0);
+                    settle(&mut win, from, to, &settings);
+                    // The frame that the last look caused is read once more.
+                    win.settled = false;
+                    ingest_sample(&mut win, &settings, Some(&bgra(to)));
+                    let case = format!("{from:?}->{to:?} strength {strength} {look:?}");
+                    assert!(win.settled && win.sent.is_empty(), "{case}");
                 }
             }
         }
     }
     assert_eq!(cases, 26 * 9 * 64);
-    println!("longest settle: {longest}");
 }
 
 #[test]
-fn the_tint_follows_every_reading_unless_it_would_redraw_forever() {
-    let old = BackdropReading::default();
-    let new = BackdropReading { luma: 0.9, ..old };
+fn the_tint_follows_every_changed_reading() {
     for look in looks() {
-        let comparable = look.partial_eq_self();
         for strength in [0.0, 0.001, 0.0011, 1.0, f32::NAN] {
-            for (previous, reading) in [(old, old), (old, new)] {
-                let got = vibrant_look(look, previous, reading, strength).is_some();
-                let want = strength > 0.001 && (comparable || previous != reading);
-                assert_eq!(got, want, "strength {strength} {look:?}");
+            let settings = with_vibrancy(strength);
+            for (to, changed) in [([0; 3], false), ([230; 3], true)] {
+                let mut win = window_without_renderer(2);
+                win.options.look = look;
+                win.tracker.ingest_bgra(&bgra([0; 3]));
+                ingest_sample(&mut win, &settings, Some(&bgra(to)));
+                let want = usize::from(changed && strength > 0.001);
+                assert_eq!(win.sent.len(), want, "strength {strength} {look:?}");
+                assert_eq!(win.settled, !changed, "strength {strength} {look:?}");
             }
         }
     }
 }
 
+/// Every order of good and failed samples follows one rule: a sample that changes nothing
+/// settles the reading, and only one that changes it is handed on.
 #[test]
-fn a_read_without_a_renderer_leaves_the_frame_unread() {
+fn every_order_of_samples_follows_the_rule() {
+    let (black, white) = (bgra([0; 3]), bgra([255; 3]));
+    let samples = [None, Some(&[][..]), Some(&black[..]), Some(&white[..])];
+    let settings = with_vibrancy(1.0);
+    let mut cases = 0;
+    for frame in [0, 1, 2, 8] {
+        for mut code in 0..4_usize.pow(6) {
+            cases += 1;
+            let mut win = window_without_renderer(frame);
+            for step in 0..6 {
+                let sample = samples[code % 4];
+                code /= 4;
+                win.settled = false;
+                win.sent.clear();
+                let before = win.tracker.reading();
+                ingest_sample(&mut win, &settings, sample);
+                let moved = (win.tracker.reading().luma - before.luma).abs() >= 0.001;
+                let case = format!("frame {frame} step {step} {sample:?}");
+                assert_eq!(win.settled, !moved, "{case}");
+                // Nothing read yet is nothing to hand on.
+                let known = win.tracker.reading() != BackdropReading::default();
+                assert_eq!(win.sent.len(), usize::from(moved && known), "{case}");
+                if sample.is_none() {
+                    assert_eq!(win.tracker.reading(), before, "{case}");
+                }
+            }
+        }
+    }
+    assert_eq!(cases, 4 * 4096);
+}
+
+#[test]
+fn without_a_renderer_nothing_is_read_or_waited_for() {
     for strength in [0.0, 1.0] {
         let mut win = window_without_renderer(2);
-        win.sampling.drawn(win.frame_counter);
-        let looks = Looks {
-            vibrancy: strength,
-            ..tests::settings()
-        };
+        let looks = with_vibrancy(strength);
+        win.settled = false;
+        assert!(!win.awaits_sample(&looks), "keeps the worker awake");
         sample_backdrop(&mut win, &looks);
         assert_eq!(win.tracker.reading(), BackdropReading::default());
-        assert!(
-            win.sampling.idle(QUIET_GAP),
-            "a failed read counted as read"
-        );
+        assert!(win.sent.is_empty(), "strength {strength}");
     }
 }

@@ -18,9 +18,7 @@ use crate::backdrop::{BackdropArea, BackdropImage};
 use crate::backdrop_feed::{
     CalmGpu, CalmState, GridState, WatchFeed, centre_sample, changed_behind, reading_region,
 };
-use crate::backdrop_grid::BackdropGrid;
 use crate::blur::BlurPyramid;
-use crate::calm::CalmParams;
 use crate::d3d::SrvCache;
 use crate::dcomp::DirectCompPresenter;
 use crate::dirty::{DEFAULT_BLUR_HALO_PX, dirty_regions_intersect_window, union_window_dirty_rect};
@@ -35,7 +33,6 @@ use crate::look::{GlassPreset, LookParams};
 use crate::presenter::window_uv_rect;
 use crate::quality::{QualityTier, scaled_blur_dimensions};
 use crate::same_pixels::SamePixels;
-use crate::sensor::{BackdropEvent, Watch, WatchId};
 use crate::shape::{DropShadow, GlassShape};
 use crate::solid_backdrop::{SolidBackdrop, backdrop_views, needs_redraw};
 use crate::spring::Spring1D;
@@ -45,6 +42,9 @@ use crate::types::{
     crop_screen_rect_to_texture,
 };
 use crate::wgc::{CapturedFrame, MonitorCapture};
+
+#[path = "renderer_sense.rs"]
+mod renderer_sense;
 
 /// Per-window glass configuration options.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -144,6 +144,8 @@ struct EffectState {
     written: GpuEffects,
     /// A solid pane shows no effects; their clock runs on.
     solid: bool,
+    /// The pane shows no grain, so moving it changes nothing.
+    grainless: bool,
 }
 
 impl EffectState {
@@ -154,6 +156,7 @@ impl EffectState {
             // A new pipeline's buffer holds the default.
             written: GpuEffects::default(),
             solid: false,
+            grainless: false,
         }
     }
 
@@ -168,7 +171,9 @@ impl EffectState {
     /// Returns `true` if a new picture is due. A glass that is `gone` keeps time
     /// without one.
     fn step(&mut self, dt_secs: f32, gone: bool) -> bool {
-        self.clock.step(self.effects, dt_secs) && !gone && !self.solid
+        let mut effects = self.effects;
+        effects.grain_motion &= !self.grainless;
+        self.clock.step(effects, dt_secs) && !gone && !self.solid
     }
 
     /// The values to write before the next draw, if the buffer holds others.
@@ -426,44 +431,14 @@ impl GlassRenderer {
         }
     }
 
-    /// Lets the glass follow its backdrop slowly, or hold it.
-    pub fn set_calm(&mut self, calm: CalmParams) {
-        if self.calm.set(calm) {
-            if !calm.is_on() {
-                self.calm_gpu = None;
-            }
-            self.dirty = true;
-        }
+    /// The time the effects have reached.
+    pub(crate) fn effect_clock(&self) -> EffectClock {
+        self.effects.clock
     }
 
-    /// Turns the brightness grid of what lies behind the window on or off; off by
-    /// default. [`Self::render_frame`] reads it after a change or a move, at most every
-    /// 100 ms. After a failed read it stays off.
-    pub fn set_grid(&mut self, on: bool) {
-        self.grid.set(on);
-    }
-
-    /// The newest grid not taken yet; never waits.
-    pub fn take_grid(&mut self) -> Option<BackdropGrid> {
-        self.grid.poll(self.capture.context());
-        self.grid.take()
-    }
-
-    /// Adds, replaces or (with `None`) removes a watch on what lies behind the
-    /// window. Returns `false` if it is one too many.
-    pub fn set_watch(&mut self, id: WatchId, watch: Option<Watch>) -> bool {
-        self.watches.state.set(id, watch, Instant::now())
-    }
-
-    /// The watch events due now; `Still` needs no new frame.
-    pub fn take_backdrop_events(&mut self) -> Vec<BackdropEvent> {
-        self.watches.poll(Instant::now())
-    }
-
-    /// To call when the window stops being drawn: the watches report nothing until
-    /// the next [`Self::render_frame`], which counts as a change everywhere.
-    pub fn pause_watches(&mut self) {
-        self.watches.pause();
+    /// Takes over the time from the renderer before this one.
+    pub(crate) fn set_effect_clock(&mut self, clock: EffectClock) {
+        self.effects.clock = clock;
     }
 
     /// Shows a flat colour (`0.0..=1.0`) in place of the screen, or the screen
@@ -623,6 +598,9 @@ impl GlassRenderer {
         if self.liquid.step(dt) {
             self.dirty = true;
         }
+        let grain = self.options.look.resolve(self.backdrop_luma).grain;
+        // The shader's own test for drawing grain.
+        self.effects.grainless = grain * self.liquid.presence.value.clamp(0.0, 1.0) <= 0.001;
         if self.effects.step(dt, self.liquid.is_gone()) {
             self.dirty = true;
         }
@@ -1132,6 +1110,10 @@ mod selfcheck_effects_solid;
 #[cfg(test)]
 #[path = "tests/selfcheck_watch_without_list.rs"]
 mod selfcheck_watch_without_list;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_grain_due.rs"]
+mod selfcheck_grain_due;
 
 #[cfg(test)]
 mod tests {
