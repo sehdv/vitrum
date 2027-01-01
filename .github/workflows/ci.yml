@@ -71,13 +71,17 @@ jobs:
               cargo test --lib types:: &&
               cargo test --lib shape:: &&
               cargo test --lib spring:: &&
+              cargo test --lib momentum:: &&
+              cargo test --lib scroll:: &&
               cargo test --lib easing:: &&
+              cargo test --lib keyframes:: &&
               cargo test --lib color:: &&
               cargo test --lib layout:: &&
               cargo test --lib frame_bounds:: &&
               cargo test --lib hit_region:: &&
               cargo test --lib dpi:: &&
               cargo test --lib surface:: &&
+              cargo test --lib press:: &&
               cargo test --lib liquid::
           - suite: shaders-and-gpu
             cmd: >-
