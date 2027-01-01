@@ -7,7 +7,7 @@ use crate::keybind::{KeyCode, Modifiers};
 const MAX_UNDO: usize = 100;
 const ZWJ: char = '\u{200D}';
 
-/// What a key did to a [\`TextEdit\`].
+/// What a key did to a [`TextEdit`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextEvent {
     /// Nothing changed, so the app may use the key itself.
@@ -27,9 +27,9 @@ struct State {
 
 /// Editable text with a caret, a selection and undo. All offsets are bytes on unit borders.
 ///
-/// Text reaches it by two ways. Keyboard characters go to [\`Self::type_char\`], from the
-/// app's \`WM_CHAR\`, because only the app knows the keyboard layout; [\`Self::on_key\`]
-/// never inserts them. Paste and finished IME compositions go to [\`Self::insert\`].
+/// Text reaches it by two ways. Keyboard characters go to [`Self::type_char`], from the
+/// app's `WM_CHAR`, because only the app knows the keyboard layout; [`Self::on_key`]
+/// never inserts them. Paste and finished IME compositions go to [`Self::insert`].
 ///
 /// shortcut: a unit is a char with its marks, variation selectors, skin tones and
 /// U+200D joins. Flags and Indic clusters are not covered; use full grapheme
@@ -46,7 +46,7 @@ pub struct TextEdit {
 }
 
 impl TextEdit {
-    /// Holds \`text\`, filtered and cut like an insert, with the caret at the end.
+    /// Holds `text`, filtered and cut like an insert, with the caret at the end.
     #[must_use]
     pub fn new(text: &str, max_chars: usize, multiline: bool) -> Self {
         let text = fit(&clean(text, multiline), max_chars);
@@ -92,7 +92,7 @@ impl TextEdit {
         &self.state.text[self.selection()]
     }
 
-    /// Puts the caret at \`offset\`, keeping the other end of the selection if \`extend\`.
+    /// Puts the caret at `offset`, keeping the other end of the selection if `extend`.
     pub fn set_caret(&mut self, offset: usize, extend: bool) {
         let caret = self.border_at_or_before(offset);
         let anchor = if extend { self.state.anchor } else { caret };
@@ -103,7 +103,7 @@ impl TextEdit {
         self.select(0, self.state.text.len());
     }
 
-    /// Selects the run of letters, punctuation or spaces at \`offset\` (double-click).
+    /// Selects the run of letters, punctuation or spaces at `offset` (double-click).
     pub fn select_word_at(&mut self, offset: usize) {
         let at = self.border_at_or_before(offset);
         let text = &self.state.text;
@@ -125,14 +125,14 @@ impl TextEdit {
     }
 
     /// Replaces the selection: paste and the end of an IME composition. One undo step.
-    /// Text over the limit is cut at a unit border. Returns \`false\`, changing nothing,
+    /// Text over the limit is cut at a unit border. Returns `false`, changing nothing,
     /// when no text is left to insert.
     pub fn insert(&mut self, text: &str) -> bool {
         self.put(text, false)
     }
 
     /// Inserts a typed character. Characters typed in a row are one undo step.
-    /// Control characters, such as the \`\r\` Windows sends for Enter, are dropped.
+    /// Control characters, such as the `\r` Windows sends for Enter, are dropped.
     pub fn type_char(&mut self, c: char) -> bool {
         !c.is_control() && self.put(c.encode_utf8(&mut [0; 4]), true)
     }
@@ -151,9 +151,9 @@ impl TextEdit {
     }
 
     /// Handles movement, deletion, Enter in multiline text and Ctrl+A, Z and Y.
-    /// Characters and Space are [\`TextEvent::Unchanged\`]: see [\`Self::type_char\`].
-    /// So are Ctrl+X, C and V: the app calls [\`Self::cut\`], [\`Self::copy\`] and
-    /// [\`Self::insert\`].
+    /// Characters and Space are [`TextEvent::Unchanged`]: see [`Self::type_char`].
+    /// So are Ctrl+X, C and V: the app calls [`Self::cut`], [`Self::copy`] and
+    /// [`Self::insert`].
     pub fn on_key(&mut self, mods: Modifiers, key: KeyCode) -> TextEvent {
         use KeyCode::{Backspace, Char, Delete, End, Enter, Home, Left, Right};
         if mods.alt || mods.meta {
@@ -302,12 +302,12 @@ impl TextEdit {
         at
     }
 
-    /// The border before \`at\`, which must be above 0.
+    /// The border before `at`, which must be above 0.
     fn previous(&self, at: usize) -> usize {
         self.border_at_or_before(at - 1)
     }
 
-    /// The border after \`at\`, which must be below the length.
+    /// The border after `at`, which must be below the length.
     fn next(&self, at: usize) -> usize {
         let mut at = at + 1;
         while !is_border(self.text(), at) {
@@ -316,7 +316,7 @@ impl TextEdit {
         at
     }
 
-    /// The kind of the unit that starts at \`at\`.
+    /// The kind of the unit that starts at `at`.
     fn class(&self, at: usize) -> Class {
         match self.text()[at..].chars().next() {
             Some('\n') => Class::Newline,
@@ -326,7 +326,7 @@ impl TextEdit {
         }
     }
 
-    /// The start of the word before \`at\`.
+    /// The start of the word before `at`.
     fn word_left(&self, mut at: usize) -> usize {
         while at > 0 && self.class(self.previous(at)) == Class::Space {
             at = self.previous(at);
@@ -342,7 +342,7 @@ impl TextEdit {
         at
     }
 
-    /// The start of the word after \`at\`.
+    /// The start of the word after `at`.
     fn word_right(&self, mut at: usize) -> usize {
         let len = self.text().len();
         if at == len {
@@ -368,7 +368,7 @@ enum Class {
     Other,
 }
 
-/// Whether a unit starts or ends at byte \`at\`.
+/// Whether a unit starts or ends at byte `at`.
 fn is_border(text: &str, at: usize) -> bool {
     if !text.is_char_boundary(at) {
         return false;
@@ -403,7 +403,7 @@ fn clean(text: &str, multiline: bool) -> String {
         .collect()
 }
 
-/// The longest run of whole units with at most \`max_chars\` chars.
+/// The longest run of whole units with at most `max_chars` chars.
 fn fit(text: &str, max_chars: usize) -> String {
     let mut end = text
         .char_indices()
