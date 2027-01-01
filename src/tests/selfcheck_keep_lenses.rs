@@ -265,7 +265,7 @@ fn lenses_changed_while_no_renderer_can_be_made_are_all_in_the_one_that_comes() 
         .expect("attach the blocker");
     blocked.show();
     assert!(wait_until(PATIENT, || {
-        engine.status(hwnd) == Some(WindowStatus::Recovering)
+        engine.status(hwnd) == Some(WindowStatus::Fallback)
     }));
     for slot in (0..MAX_LENSES).step_by(2) {
         want[slot] = None;
@@ -276,7 +276,7 @@ fn lenses_changed_while_no_renderer_can_be_made_are_all_in_the_one_that_comes() 
         engine.set_lens_snapped(hwnd, slot, want[slot]);
     }
     settle(&engine);
-    assert_eq!(engine.status(hwnd), Some(WindowStatus::Recovering));
+    assert_eq!(engine.status(hwnd), Some(WindowStatus::Fallback));
 
     arm(hwnd, want);
     drop(blocker);

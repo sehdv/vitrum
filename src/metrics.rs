@@ -12,7 +12,7 @@ pub enum WindowStatus {
     Paused(WindowVisibility),
     /// Recovering after a GPU device-lost or monitor-change event.
     Recovering,
-    /// Failed and detached cleanly (safe fallback).
+    /// Without glass because attaching failed; tried again while the window exists.
     Fallback,
 }
 
