@@ -224,7 +224,9 @@ fn a_press_on_a_component_with_a_nan_bound_is_a_press_outside() {
         area.step(0.01);
         assert!((0..3).all(|i| !group.is_on(i)), "{b:?}");
         assert!(!pill.on_pointer(PointerEvent::Leave), "{b:?}");
-        assert!(!area.caret_visible(), "{b:?}");
+        // The text area repairs its bounds, so a press inside what is left counts.
+        let repaired = UiRect::new(b.x, b.y, b.width, b.height);
+        assert_eq!(area.caret_visible(), repaired.hit_test(x, y, 0.0), "{b:?}");
         ran += 1;
     }
     assert_eq!(ran, 15);
