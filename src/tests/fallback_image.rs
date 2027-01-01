@@ -190,8 +190,7 @@ fn a_rebuild_keeps_the_windows_picture() {
         let built = attach_renderer(
             win.hwnd(),
             GlassOptions::default(),
-            LiquidParams::default(),
-            GlassEffects::default(),
+            (LiquidParams::default(), GlassEffects::default()),
             &settings(),
             source,
             fallback,
