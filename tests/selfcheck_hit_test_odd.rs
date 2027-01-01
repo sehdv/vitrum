@@ -124,7 +124,7 @@ fn rectangles_from_new_answer_as_before() {
 }
 
 #[test]
-fn literals_without_a_nan_answer_as_before() {
+fn finite_literals_answer_as_before_and_infinite_ones_are_never_hit() {
     let mut seed = 0x2545_f491_u32;
     let mut next = move || {
         seed ^= seed << 13;
@@ -157,7 +157,9 @@ fn literals_without_a_nan_answer_as_before() {
             (value(), value()),
             (r.x + 1.0, c[1]),
         ] {
-            let want = old(r, px, py, radius);
+            // An infinite rectangle has no real size either and is never hit.
+            let finite = [r.x, r.y, r.width, r.height].iter().all(|v| v.is_finite());
+            let want = finite && old(r, px, py, radius);
             assert_eq!(
                 r.hit_test(px, py, radius),
                 want,
