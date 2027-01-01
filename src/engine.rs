@@ -719,10 +719,12 @@ fn compute_worker_sleep(
     if windows.is_empty() {
         return Duration::from_millis(50);
     }
+    // Springs move only when drawn, so a paused window's movement cannot end.
     let any_anim = transitioning
-        || windows
-            .values()
-            .any(|w| w.renderer.as_ref().is_some_and(GlassRenderer::is_animating));
+        || windows.values().any(|w| {
+            !matches!(w.status, WindowStatus::Paused(_))
+                && w.renderer.as_ref().is_some_and(GlassRenderer::is_animating)
+        });
     if any_anim {
         return Duration::from_millis(8);
     }
@@ -764,3 +766,7 @@ mod selfcheck_first_frame;
 #[cfg(test)]
 #[path = "tests/selfcheck_keep_lenses.rs"]
 mod selfcheck_keep_lenses;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_hidden_rest.rs"]
+mod selfcheck_hidden_rest;
