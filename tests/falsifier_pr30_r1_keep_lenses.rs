@@ -29,13 +29,16 @@ fn one_at_a_time() -> MutexGuard<'static, ()> {
 }
 
 fn engine() -> GlassEngine {
-    GlassEngine::start(PowerPolicy {
+    let engine = GlassEngine::start(PowerPolicy {
         foreground_ac_fps: 60,
         foreground_battery_fps: ANIMATING,
         background_fps: 20,
         animating_battery_fps: ANIMATING,
         ..PowerPolicy::default()
-    })
+    });
+    // These tests watch a lens move, also where Windows has animations off.
+    engine.set_follow_system_prefs(false);
+    engine
 }
 
 struct Window(HWND, i32);
