@@ -607,13 +607,25 @@ fn run_worker(
                     win.frame_counter = win.frame_counter.saturating_add(1);
                     active_mode = win.renderer.as_ref().map(GlassRenderer::mode);
 
+                    // A solid pane has no blur to sample, so its next glass frame counts as the
+                    // first one again.
+                    let (_, solid) = looks.adapt(win.options.look, win.tracker.reading());
+                    if solid.is_some() {
+                        win.frame_counter = 0;
+                    }
                     // Sample 64-byte backdrop luma on first frame and every 8th frame thereafter.
-                    if (win.frame_counter == 1 || win.frame_counter.is_multiple_of(8))
+                    // shortcut: a readback that fails on a first frame after solid is retried on
+                    // the 8th and smoothed into the old value; retry sooner if that is ever seen.
+                    else if (win.frame_counter == 1 || win.frame_counter.is_multiple_of(8))
                         && let Some(sample) = win
                             .renderer
                             .as_ref()
                             .and_then(GlassRenderer::sample_tiny_backdrop_bgra)
                     {
+                        // The first frame's value is taken whole, not smoothed.
+                        if win.frame_counter == 1 {
+                            win.tracker = BackdropTracker::default();
+                        }
                         let reading = win.tracker.ingest_bgra(&sample);
                         if let Some(renderer) = win.renderer.as_mut() {
                             renderer.set_backdrop_luma(reading.luma);
@@ -958,3 +970,7 @@ mod selfcheck_first_frame;
 #[cfg(test)]
 #[path = "tests/selfcheck_keep_lenses.rs"]
 mod selfcheck_keep_lenses;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_tone_after_solid.rs"]
+mod selfcheck_tone_after_solid;
