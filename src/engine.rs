@@ -1201,8 +1201,16 @@ fn publish_snapshot(
 }
 
 #[cfg(test)]
+#[path = "tests/engine_window.rs"]
+mod engine_window;
+
+#[cfg(test)]
 #[path = "tests/selfcheck_follow_prefs.rs"]
 mod selfcheck_follow_prefs;
+
+#[cfg(test)]
+#[path = "selfcheck_last_reading.rs"]
+mod selfcheck_last_reading;
 
 #[cfg(test)]
 #[path = "tests/selfcheck_high_contrast.rs"]

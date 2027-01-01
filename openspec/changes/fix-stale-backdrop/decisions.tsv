@@ -1,0 +1,3 @@
+time	what	why	evidence	result
+2026-12-31T05:24Z	Frame pool of 3 instead of 2	With one frame held, a pool of 2 loses changed areas	measured on a real capture	POOL_SIZE 3; two or more drained frames give no list
+2026-12-31T05:24Z	Merged fix/second-engine in	A test job ended with exit code 139	crash on a second capture thread, fixed by CoIncrementMTAUsage	waiting for CI
