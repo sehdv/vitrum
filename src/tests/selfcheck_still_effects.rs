@@ -147,7 +147,7 @@ fn any_command_order_hands_on_the_still_value_and_keeps_the_wished_one() {
                 let wished = model[hwnd];
                 assert!(win.renderer.is_none(), "{case}");
                 assert_eq!(text(win.effects), text(wished), "{case}");
-                let sent: Vec<_> = win.sent_effects.drain(..).collect();
+                let sent: Vec<_> = std::mem::take(&mut win.sent_effects);
                 assert_eq!(!sent.is_empty(), due.contains(hwnd), "{case}");
                 for got in sent {
                     assert_eq!(
