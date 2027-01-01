@@ -1,6 +1,6 @@
 //! Animations off: the glass effects and the moving grain stand still.
 
-use super::tests::{LiquidWindow, WINDOW_RGB, at_rest, draw_first_frame, settings};
+use super::tests::{LiquidWindow, WINDOW_RGB, draw_first_frame, settings};
 use super::*;
 use crate::backdrop::{BackdropArea, BackdropImage};
 use std::thread::sleep;
@@ -198,32 +198,17 @@ fn frames(w: &mut Worker, hwnd: Hwnd, millis: u64) -> usize {
     drawn
 }
 
-/// A renderer handed the effects it holds stays clean, and draws for any other.
-/// Each try needs a fresh renderer: the probe itself hands the value over. A
-/// moving one may be due by itself, hence the tries. An attach may fail for now, as
-/// the system lets go of the last renderer late; five in a row: `None`.
+/// Whether a new renderer holds `effects`. An attach may fail for now, as the system
+/// lets go of the last renderer late; five in a row: `None`.
 fn new_renderer_holds(w: &mut Worker, hwnd: Hwnd, effects: GlassEffects) -> Option<bool> {
-    let (mut probed, mut unready) = (0, 0);
-    while probed < 20 {
+    (0..5).find_map(|_| {
         attach_picture(w, hwnd);
-        let drawn = w
-            .renderer(hwnd)
-            .and_then(|r| draw_first_frame(r).then_some(r));
-        let Some(renderer) = drawn.and_then(at_rest) else {
-            unready += 1;
-            if unready == 5 {
-                return None;
-            }
+        let held = w.renderer(hwnd).map(|r| r.held_effects());
+        if held.is_none() {
             sleep(Duration::from_millis(100));
-            continue;
-        };
-        (probed, unready) = (probed + 1, 0);
-        renderer.set_effects(effects);
-        if matches!(renderer.render_frame(None), Ok(false)) {
-            return Some(true);
         }
-    }
-    Some(false)
+        held.map(|held| held == effects.sanitized())
+    })
 }
 
 #[test]
