@@ -981,59 +981,32 @@ fn effects_are_stored_raw_per_window_until_detach() {
     }
 }
 
-/// The renderer hides its values, but handing it the one it holds leaves it
-/// clean, so it skips the next frame; any other value makes it draw. A stray
-/// capture frame draws too, hence the fresh tries. `prepare` returns whether
-/// its renderer has drawn a first frame. An attach may fail for now, as the
-/// system lets go of the last renderer late; five in a row, `None`: no capture.
+/// Whether the window's renderer holds `expected` after `prepare`. An attach may fail
+/// for now, as the system lets go of the last renderer late; five in a row, `None`: no capture.
 fn renderer_holds(
     hwnd: Hwnd,
     expected: GlassEffects,
-    tries: u32,
-    prepare: impl Fn(&mut HashMap<Hwnd, ManagedWindow>) -> bool,
+    prepare: impl Fn(&mut HashMap<Hwnd, ManagedWindow>),
 ) -> Option<bool> {
-    let (mut probed, mut unready) = (0, 0);
-    while probed < tries {
+    (0..5).find_map(|_| {
         let mut windows = HashMap::new();
-        let drawn = prepare(&mut windows);
-        let renderer = windows.get_mut(&hwnd).and_then(|w| w.renderer.as_mut());
-        let Some(renderer) = renderer.filter(|_| drawn).and_then(at_rest) else {
-            unready += 1;
-            if unready == 5 {
-                return None;
-            }
+        prepare(&mut windows);
+        let held = windows
+            .get(&hwnd)?
+            .renderer
+            .as_ref()
+            .map(GlassRenderer::held_effects);
+        if held.is_none() {
             std::thread::sleep(Duration::from_millis(100));
-            continue;
-        };
-        (probed, unready) = (probed + 1, 0);
-        renderer.set_effects(expected);
-        if matches!(renderer.render_frame(None), Ok(false)) {
-            return Some(true);
         }
-    }
-    Some(false)
-}
-
-/// The renderer once it has nothing left to draw by itself.
-pub(super) fn at_rest(renderer: &mut GlassRenderer) -> Option<&mut GlassRenderer> {
-    (0..50)
-        .any(|_| {
-            std::thread::sleep(Duration::from_millis(1));
-            matches!(renderer.render_frame(None), Ok(false))
-        })
-        .then_some(renderer)
+        held.map(|held| held == expected.sanitized())
+    })
 }
 
 #[test]
 fn set_effects_reaches_live_and_new_renderers() {
     let win = LiquidWindow::new(true);
     let hwnd = win.hwnd();
-    let drawn = |w: &mut HashMap<Hwnd, ManagedWindow>| {
-        w.get_mut(&hwnd)
-            .and_then(|w| w.renderer.as_mut())
-            .is_some_and(draw_first_frame)
-    };
-    // Still effects: moving ones would draw by themselves.
     for effects in [
         GlassEffects::PEARL,
         GlassEffects::SOAP_FILM,
@@ -1045,29 +1018,26 @@ fn set_effects_reaches_live_and_new_renderers() {
     ] {
         let live = |w: &mut HashMap<Hwnd, ManagedWindow>| {
             send(w, attach_cmd(hwnd));
-            let ready = drawn(w);
             send(w, set_effects_cmd(hwnd, effects));
-            ready
         };
         let rebuilt = |w: &mut HashMap<Hwnd, ManagedWindow>| {
             send(w, attach_cmd(hwnd));
             send(w, set_effects_cmd(hwnd, effects));
             send(w, attach_cmd(hwnd));
-            drawn(w)
         };
-        let Some(on_live) = renderer_holds(hwnd, effects, 20, live) else {
+        let Some(on_live) = renderer_holds(hwnd, effects, live) else {
             eprintln!("SKIP: capture unavailable");
             return;
         };
         assert!(on_live, "live renderer lacks {effects:?}");
         // The live probe ran, so capture works and these may not skip.
         assert_eq!(
-            renderer_holds(hwnd, effects, 20, rebuilt),
+            renderer_holds(hwnd, effects, rebuilt),
             Some(true),
             "new renderer lacks {effects:?}"
         );
         assert_eq!(
-            renderer_holds(hwnd, GlassEffects::default(), 3, live),
+            renderer_holds(hwnd, GlassEffects::default(), live),
             Some(false),
             "probe cannot see a difference"
         );
