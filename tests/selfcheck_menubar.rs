@@ -98,10 +98,13 @@ fn out() -> State {
     (None, None, vec![])
 }
 
+/// Title widths, and the place and width each title gets.
+type Cut<'a> = (&'a [f32], &'a [(f32, f32)]);
+
 #[test]
 fn titles_are_cut_at_the_edge_and_never_leave_the_bar() {
     let bounds = UiRect::new(10.0, 5.0, 100.0, 30.0);
-    let cases: [(&[f32], &[(f32, f32)]); 4] = [
+    let cases: [Cut; 4] = [
         (
             &[60.0, 60.0, 60.0],
             &[(10.0, 60.0), (70.0, 40.0), (110.0, 0.0)],

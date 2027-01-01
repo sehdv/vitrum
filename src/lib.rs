@@ -40,6 +40,7 @@
 mod access;
 mod access_actions;
 mod access_choices;
+mod access_compound;
 mod access_containers;
 mod access_navigation;
 mod access_values;

@@ -23,5 +23,6 @@ pub(super) fn window_without_renderer(frame_counter: u64) -> ManagedWindow {
         last_pacing: None,
         was_rendered: true,
         sent: Vec::new(),
+        sent_effects: Vec::new(),
     }
 }

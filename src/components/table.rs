@@ -150,6 +150,18 @@ impl GlassTable {
         )
     }
 
+    /// How many rows there are, also those out of view.
+    #[must_use]
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// How many columns there are, also those out of view.
+    #[must_use]
+    pub fn columns(&self) -> usize {
+        self.columns.len()
+    }
+
     /// The selected rows.
     #[must_use]
     pub fn selected(&self) -> &BTreeSet<usize> {
