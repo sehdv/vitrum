@@ -627,7 +627,9 @@ fn whatever_goes_on_beside_it_a_still_part_rests_and_its_changes_are_heard_late_
                 .collect();
             for (which, kind) in ["Still", "Changed"].into_iter().enumerate() {
                 let mean = times.iter().map(|time| time[which]).sum::<Duration>() / 4;
-                if mean > SOON {
+                // A change may also be heard because its answer was given up, after one second.
+                let most = [SOON, SOON + Duration::from_secs(1)][which];
+                if mean > most {
                     let times: Vec<_> = times.iter().map(|time| time[which]).collect();
                     wrong.push(format!(
                         "busy card {busy}, {beside:?}: {kind} took {times:?}"
