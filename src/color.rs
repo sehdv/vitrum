@@ -76,7 +76,7 @@ fn srgb_to_linear(c: f32) -> f32 {
 }
 
 #[inline]
-fn linear_to_srgb(c: f32) -> f32 {
+pub(crate) fn linear_to_srgb(c: f32) -> f32 {
     let c = if c.is_finite() {
         c.clamp(0.0, 1.0)
     } else {

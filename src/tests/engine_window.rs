@@ -9,6 +9,7 @@ pub(super) fn window_without_renderer(frame_counter: u64) -> ManagedWindow {
         options: GlassOptions::default(),
         liquid: LiquidParams::default(),
         effects: GlassEffects::default(),
+        sense: Sense::default(),
         effect_clock: EffectClock::default(),
         source: None,
         lenses: [None; MAX_LENSES],

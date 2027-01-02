@@ -437,3 +437,10 @@ fn set_effects_dirties_a_live_renderer_and_frames_carry_the_phase() {
         assert_eq!(renderer.dirty, due, "{e:?} at presence {presence}");
     }
 }
+
+impl GlassRenderer {
+    /// The effects it holds, also for the engine's tests.
+    pub(crate) fn held_effects(&self) -> GlassEffects {
+        self.effects.effects
+    }
+}

@@ -1,13 +1,15 @@
 //! Thread-safe multi-window `GlassEngine` runtime with automatic visibility/occlusion
 //! skipping, AC/battery FPS pacing, and smoothed backdrop luminance tracking.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::backdrop::{BackdropArea, BackdropImage};
+use crate::backdrop_grid::BackdropGrid;
+use crate::calm::CalmParams;
 use crate::dpi::window_scale_factor;
 use crate::effects::{EffectClock, GlassEffects};
 use crate::glass_shader::GlassOutline;
@@ -20,6 +22,7 @@ use crate::monitor::{MonitorTracker, query_window_monitor};
 use crate::power::{PowerPolicy, PowerSource, query_power_source};
 use crate::recovery::{RecoveryBackoff, detect_sleep_resume, is_recoverable_error};
 use crate::renderer::{GlassOptions, GlassRenderer};
+use crate::sensor::{BackdropEvent, Watch, WatchId};
 use crate::system_prefs::{
     SystemGlassPrefs, effective_look_for_prefs, query_system_glass_prefs, query_window_rgb,
     query_window_text_rgb, solid_backdrop_for_prefs,
@@ -28,6 +31,10 @@ use crate::transition::LookTransition;
 use crate::types::{CaptureConfig, CaptureError, CaptureMode, Hwnd};
 use crate::vibrancy::apply_vibrancy;
 use crate::visibility::inspect_window_visibility;
+
+#[path = "engine_sense.rs"]
+mod engine_sense;
+use engine_sense::Sense;
 
 /// A picture and where it lies: what a window shows in place of the screen.
 type Picture = (BackdropImage, BackdropArea);
@@ -82,6 +89,19 @@ enum EngineCmd {
         hwnd: Hwnd,
         effects: GlassEffects,
     },
+    SetWatch {
+        hwnd: Hwnd,
+        id: WatchId,
+        watch: Option<Watch>,
+    },
+    SetCalm {
+        hwnd: Hwnd,
+        calm: CalmParams,
+    },
+    SetGrid {
+        hwnd: Hwnd,
+        on: bool,
+    },
     Shutdown,
 }
 
@@ -93,7 +113,32 @@ struct SharedSnapshot {
     prefs: SystemGlassPrefs,
     /// Shown on a window that cannot be captured. Set and read by the worker.
     fallback: Option<BackdropImage>,
+    /// The backdrop events the app has not taken yet, oldest first.
+    events: HashMap<Hwnd, VecDeque<BackdropEvent>>,
+    grids: HashMap<Hwnd, BackdropGrid>,
 }
+
+impl SharedSnapshot {
+    /// Adds what was just found behind `hwnd`.
+    fn keep_backdrop(
+        &mut self,
+        hwnd: Hwnd,
+        events: Vec<BackdropEvent>,
+        grid: Option<BackdropGrid>,
+    ) {
+        if !events.is_empty() {
+            let queue = self.events.entry(hwnd).or_default();
+            queue.extend(events);
+            queue.drain(..queue.len().saturating_sub(MAX_EVENTS));
+        }
+        if let Some(grid) = grid {
+            self.grids.insert(hwnd, grid);
+        }
+    }
+}
+
+/// How many backdrop events of a window wait for the app.
+const MAX_EVENTS: usize = 256;
 
 /// What turns a wished look into the look of a renderer.
 #[derive(Debug, Clone, Copy)]
@@ -317,6 +362,46 @@ impl GlassEngine {
         let _ = self.tx.send(EngineCmd::SetEffects { hwnd, effects });
     }
 
+    /// Adds, replaces or (with `None`) removes a watch on what lies behind `hwnd`, kept
+    /// until it is detached. A window holds at most 64; one more is ignored.
+    pub fn set_watch(&self, hwnd: Hwnd, id: WatchId, watch: Option<Watch>) {
+        let _ = self.tx.send(EngineCmd::SetWatch { hwnd, id, watch });
+    }
+
+    /// Sets how slowly the glass of `hwnd` follows its backdrop, kept until it is detached.
+    pub fn set_calm(&self, hwnd: Hwnd, calm: CalmParams) {
+        let _ = self.tx.send(EngineCmd::SetCalm { hwnd, calm });
+    }
+
+    /// Turns the brightness grid of what lies behind `hwnd` on or off; off by default,
+    /// kept until it is detached.
+    pub fn set_grid(&self, hwnd: Hwnd, on: bool) {
+        let _ = self.tx.send(EngineCmd::SetGrid { hwnd, on });
+    }
+
+    /// Takes the watch events of `hwnd` since the last call, oldest first; at most the
+    /// newest 256 are kept. No event is handed out twice. A new renderer, as after a new
+    /// attach or a lost device, starts every watch anew: `Still` can then follow `Still`
+    /// without a `Changed` between.
+    #[must_use]
+    pub fn take_backdrop_events(&self, hwnd: Hwnd) -> Vec<BackdropEvent> {
+        self.shared
+            .write()
+            .ok()
+            .and_then(|mut s| s.events.remove(&hwnd))
+            .map(Vec::from)
+            .unwrap_or_default()
+    }
+
+    /// Returns the newest brightness grid of `hwnd` while its grid is on.
+    #[must_use]
+    pub fn backdrop_grid(&self, hwnd: Hwnd) -> Option<BackdropGrid> {
+        self.shared
+            .read()
+            .ok()
+            .and_then(|s| s.grids.get(&hwnd).cloned())
+    }
+
     /// Returns the latest smoothed backdrop reading (luminance, dominant RGB, light/dark UI hint).
     #[must_use]
     pub fn backdrop_reading(&self, hwnd: Hwnd) -> BackdropReading {
@@ -357,6 +442,7 @@ struct ManagedWindow {
     options: GlassOptions,
     liquid: LiquidParams,
     effects: GlassEffects,
+    sense: Sense,
     /// The time the effects have reached, kept for the renderers still to come.
     effect_clock: EffectClock,
     /// The picture every renderer of this window is built over; `None`: the screen.
@@ -644,6 +730,7 @@ fn run_worker(
                     {
                         renderer.trim_vram();
                     }
+                    win.sense.pause(win.renderer.as_mut());
                     win.status = WindowStatus::Paused(vis);
                     metrics.record_skipped();
                 }
@@ -765,6 +852,7 @@ fn run_worker(
             let fps = policy.target_fps(vis, power, animating);
             max_fps = max_fps.max(fps);
             let Some(interval) = policy.frame_interval(vis, power, animating) else {
+                win.sense.pause(win.renderer.as_mut());
                 win.status = WindowStatus::Paused(vis);
                 metrics.record_skipped();
                 continue;
@@ -787,10 +875,13 @@ fn run_worker(
             let starved = None;
             #[cfg(test)]
             let starved = tests::starve(hwnd);
+            win.sense.give(renderer);
             let render_res = starved.map_or_else(|| draw(renderer, &mut win.effect_clock), Err);
             if render_res.is_ok() {
                 win.waiting_since = None;
             }
+            // Also when nothing was drawn: `Still` needs no new frame.
+            win.sense.collect(hwnd, renderer, &shared);
             match render_res {
                 Ok(true) => {
                     #[cfg(test)]
@@ -980,9 +1071,10 @@ fn handle_cmd(
         }
         EngineCmd::Attach { hwnd, mut options } => {
             // Drop any existing GlassRenderer (and its DirectComposition lower target) first.
-            let (liquid, effects, effect_clock) = windows
-                .remove(&hwnd)
-                .map_or_else(Default::default, |w| (w.liquid, w.effects, w.effect_clock));
+            let (liquid, effects, effect_clock, sense) =
+                windows.remove(&hwnd).map_or_else(Default::default, |w| {
+                    (w.liquid, w.effects, w.effect_clock, w.sense)
+                });
             if let Some(look) = *global_look {
                 options.look = look;
             }
@@ -997,6 +1089,7 @@ fn handle_cmd(
                         options,
                         liquid,
                         effects,
+                        sense,
                         effect_clock,
                         source,
                         lenses: [None; MAX_LENSES],
@@ -1039,6 +1132,7 @@ fn handle_cmd(
                             options,
                             liquid,
                             effects,
+                            sense,
                             effect_clock,
                             source,
                             lenses: [None; MAX_LENSES],
@@ -1076,6 +1170,7 @@ fn handle_cmd(
                                 options,
                                 liquid,
                                 effects,
+                                sense,
                                 effect_clock,
                                 source,
                                 lenses: [None; MAX_LENSES],
@@ -1110,6 +1205,8 @@ fn handle_cmd(
             if let Ok(mut snap) = shared.write() {
                 snap.statuses.remove(&hwnd);
                 snap.readings.remove(&hwnd);
+                snap.events.remove(&hwnd);
+                snap.grids.remove(&hwnd);
             }
             true
         }
@@ -1202,6 +1299,36 @@ fn handle_cmd(
             }
             true
         }
+        EngineCmd::SetWatch { hwnd, id, watch } => {
+            if let Some(win) = windows.get_mut(&hwnd) {
+                let kept = win.sense.keep_watch(id, watch);
+                if let Some(renderer) = win.renderer.as_mut().filter(|_| kept) {
+                    renderer.set_watch(id, watch);
+                }
+            }
+            true
+        }
+        EngineCmd::SetCalm { hwnd, calm } => {
+            if let Some(win) = windows.get_mut(&hwnd) {
+                win.sense.calm = calm;
+                if let Some(renderer) = win.renderer.as_mut() {
+                    renderer.set_calm(calm);
+                }
+            }
+            true
+        }
+        EngineCmd::SetGrid { hwnd, on } => {
+            if let Some(win) = windows.get_mut(&hwnd) {
+                win.sense.grid = on;
+                if let Some(renderer) = win.renderer.as_mut() {
+                    renderer.set_grid(on);
+                }
+                if !on && let Ok(mut snap) = shared.write() {
+                    snap.grids.remove(&hwnd);
+                }
+            }
+            true
+        }
         EngineCmd::Shutdown => false,
     }
 }
@@ -1244,6 +1371,8 @@ fn publish_snapshot(
         snap.statuses
             .retain(|k, v| windows.contains_key(k) || *v == WindowStatus::Fallback);
         snap.readings.retain(|k, _| windows.contains_key(k));
+        snap.events.retain(|k, _| windows.contains_key(k));
+        snap.grids.retain(|k, _| windows.contains_key(k));
         for (&hwnd, win) in windows {
             snap.statuses.insert(hwnd, win.status);
             snap.readings.insert(hwnd, win.tracker.reading());
@@ -1310,6 +1439,10 @@ mod selfcheck_retry_shown;
 #[cfg(test)]
 #[path = "tests/selfcheck_still_effects.rs"]
 mod selfcheck_still_effects;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_engine_sense.rs"]
+mod selfcheck_engine_sense;
 
 #[cfg(test)]
 #[path = "tests/selfcheck_effect_clock_kept.rs"]

@@ -14,7 +14,7 @@ The engine SHALL tell the app when what lies behind a watched rectangle changes,
 - **THEN** no event follows
 
 ### Requirement: Backdrop grid
-The engine SHALL give 16 x 9 averages of the area behind a window when asked for them, at most 4 times a second.
+The engine SHALL give 16 x 9 averages of the area behind a window when asked for them, at most every 100 ms.
 
 #### Scenario: Text colour
 - **WHEN** an app asks for the ink of a rectangle

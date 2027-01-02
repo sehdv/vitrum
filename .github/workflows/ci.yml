@@ -93,12 +93,14 @@ jobs:
               cargo test --lib d3d:: &&
               cargo test --lib -- shader:: --skip glass_shader:: &&
               cargo test --lib blur:: &&
+              cargo test --lib calm:: &&
               cargo test --lib glass_shader:: &&
               cargo test --lib optics:: &&
               cargo test --lib gpu_timer:: &&
               cargo test --lib luma:: &&
               cargo test --lib vibrancy:: &&
               cargo test --lib contrast:: &&
+              cargo test --lib grid_reader:: &&
               cargo test --lib same_pixels::
           - suite: capture-and-present
             cmd: >-
