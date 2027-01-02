@@ -223,6 +223,26 @@ fn a_resized_window_and_calm_turned_on_again_cut_the_picture_anew() {
     assert_eq!(history(&r, [0.1, 0.9]), ((200, 120), [u16::MAX, u16::MAX]));
 }
 
+/// A late answer of the graphics card puts off the drawing of a change by a tick.
+#[test]
+fn a_change_drawn_a_tick_late_is_followed_from_its_start() {
+    let window = Window::new();
+    let area = BackdropArea::Screen(ScreenRect::from_xywh(200, 200, 400, 200));
+    let (mut r, _d3d, _texture) = over_texture(&window, area, &halves(SIZE));
+    r.set_calm(CalmParams {
+        seconds: 0.1,
+        hold: false,
+    });
+    rest(&mut r);
+    // Longer than it takes to catch up.
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    assert!(!r.render_frame(None).expect("frame"));
+    let calm = r.calm_gpu.as_mut().expect("calm is on");
+    calm.pass.note_new_backdrop();
+    let drawn = rest(&mut r);
+    assert!(drawn > 5, "jumps to the change in {drawn} frames");
+}
+
 #[test]
 fn a_picture_of_another_scale_is_followed_in_steps() {
     let window = Window::new();

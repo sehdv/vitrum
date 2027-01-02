@@ -629,6 +629,9 @@ impl GlassRenderer {
             && self.calm_gpu.as_ref().is_some_and(|c| c.pass.is_settling());
         if settling {
             self.dirty = true;
+        } else {
+            // The time at rest is no time of following, also if a change is drawn a tick late.
+            self.calm.last_run = Some(now);
         }
         let win_rect = query_client_screen_rect(self.hwnd)?;
         let bounds_changed = self.last_window_rect != Some(win_rect);
