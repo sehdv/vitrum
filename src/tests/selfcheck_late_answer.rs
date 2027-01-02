@@ -226,12 +226,42 @@ fn a_change_is_reported_although_an_answer_is_always_open() {
         // The answer to the last frame comes, and the next frame's is late too.
         f.tick(at);
         f.feed.copies[&WatchId(0)].1.late.set(1);
-        f.frame(at, 100 + i as usize);
+        f.frame(at, 100 + 20 * i as usize);
         assert!(f.feed.is_open(), "{i}");
         heard.extend(f.poll(at));
     }
     // No `Still` while it goes on.
     assert_eq!(heard, [Changed]);
+}
+
+#[test]
+fn a_rest_that_an_answer_has_proven_is_still_although_the_next_is_open() {
+    let mut f = Feed::new();
+    f.late(1);
+    f.frame(1000, 0);
+    assert_eq!(f.poll(1000), [], "nothing is proven yet");
+    f.tick(1020);
+    f.feed.copies[&WatchId(0)].1.late.set(1);
+    f.frame(1020, 0);
+    assert!(f.feed.is_open());
+    assert_eq!(f.poll(1020), [Still]);
+}
+
+/// Each case: the frame after a watch is added to a still screen, and what it hears.
+#[test]
+fn the_first_frame_after_a_watch_is_added_is_compared_with_the_one_before() {
+    for (white, expected) in [(0, &[][..]), (100, &[Changed][..])] {
+        let mut f = Feed::new();
+        let watch = Watch::new(WatchRect::ALL, Duration::from_millis(100));
+        f.feed.copies.clear();
+        assert!(f.feed.state.set(WatchId(0), Some(watch), f.start));
+        let texture = screen(&f.device, 0);
+        let pixels = (&f.device, &f.context, &texture);
+        f.feed.keep_missing(f.start, WINDOW, (40, 20), pixels);
+        assert_eq!(f.poll(500), [Still]);
+        f.frame(1000, white);
+        assert_eq!(f.poll(1000), expected, "{white}");
+    }
 }
 
 #[test]

@@ -88,6 +88,8 @@ pub(crate) struct SamePixels {
     origin: ID3D11Buffer,
     kept: Option<Kept>,
     asked: Option<Asked>,
+    /// When the last comparison that was answered with a count was made.
+    pub(crate) counted_at: Option<Instant>,
     /// The pixels that the open comparison looks at, which may be the next kept ones.
     spare: Option<Kept>,
     /// A frame came while the comparison was open.
@@ -106,6 +108,7 @@ impl SamePixels {
             origin: create_constant_buffer::<[u32; 4]>(device)?,
             kept: None,
             asked: None,
+            counted_at: None,
             spare: None,
             owed: false,
             #[cfg(test)]
@@ -187,15 +190,18 @@ impl SamePixels {
         let Some(query) = self.issue(context, texture, region) else {
             return Compared::Failed;
         };
+        let since = Instant::now();
         let answer = if self.held_back() {
             Compared::Open
         } else {
             self.wait_for(context, &query, wait)
         };
+        if let Compared::Count(_) = answer {
+            self.counted_at = Some(since);
+        }
         if answer == Compared::Open {
             let old = self.spare.take();
             self.spare = self.copy(context, texture, region, old);
-            let since = Instant::now();
             self.asked = Some(Asked { query, since });
         }
         answer
@@ -215,6 +221,9 @@ impl SamePixels {
         };
         if answer == Compared::Open && now.saturating_duration_since(asked.since) >= GIVE_UP {
             answer = Compared::Failed;
+        }
+        if let Compared::Count(_) = answer {
+            self.counted_at = Some(asked.since);
         }
         if answer != Compared::Open {
             self.asked = None;

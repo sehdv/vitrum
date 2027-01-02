@@ -169,14 +169,15 @@ impl WatchState {
 
     /// The events that are due, in the order of their ids, at most one per watch.
     pub fn poll(&mut self, now: Instant) -> Vec<BackdropEvent> {
-        self.poll_unless(now, |_, _| false)
+        self.poll_unless(now, |_, _, _| false)
     }
 
-    /// Like [`Self::poll`], but a watch for which `unsure` holds is not `Still` yet.
+    /// Like [`Self::poll`], but a watch for which `unsure` holds is not `Still` yet. It gets the
+    /// watch's id and rect and the end of its time of rest.
     pub(crate) fn poll_unless(
         &mut self,
         now: Instant,
-        unsure: impl Fn(WatchId, WatchRect) -> bool,
+        unsure: impl Fn(WatchId, WatchRect, Instant) -> bool,
     ) -> Vec<BackdropEvent> {
         let mut events = Vec::new();
         if !self.advance(now) {
@@ -190,7 +191,11 @@ impl WatchState {
                 Phase::Woke => (Phase::Busy, BackdropEventKind::Changed),
                 Phase::Busy
                     if now >= entry.last_change + entry.watch.still_after
-                        && !unsure(id, entry.watch.rect) =>
+                        && !unsure(
+                            id,
+                            entry.watch.rect,
+                            entry.last_change + entry.watch.still_after,
+                        ) =>
                 {
                     (Phase::Resting, BackdropEventKind::Still)
                 }

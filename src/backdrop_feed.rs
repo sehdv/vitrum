@@ -168,8 +168,8 @@ pub(crate) struct WatchFeed {
     pub(crate) paused: bool,
     /// Each watch's part of the frame as it was when the watch last counted a change, and where
     /// that part was.
-    // shortcut: a watch without a copy counts the listed area, also the first change after it
-    // was set on a still screen; hand the last frame in here when that matters.
+    // shortcut: a watch without a copy counts the listed area. That is only the frame of the
+    // very tick in which it is first seen; keep the frame before it when that matters.
     pub(crate) copies: BTreeMap<WatchId, (TextureRegion, SamePixels)>,
     /// The listed areas of the frames that came while a comparison was open; `None` inside is
     /// everything.
@@ -332,6 +332,32 @@ impl WatchFeed {
         }
     }
 
+    /// Gives each watch without a copy of its part one of the last frame, so that the next frame,
+    /// which may be our own present, has something to be compared with.
+    pub(crate) fn keep_missing(
+        &mut self,
+        now: Instant,
+        monitor: ScreenRect,
+        frame_size: (u32, u32),
+        (device, context, texture): Pixels,
+    ) {
+        let Some(window) = self.noted.filter(|_| !self.state.is_empty()) else {
+            return;
+        };
+        let size = (window.width(), window.height());
+        let copies = &mut self.copies;
+        self.state.note_by(now, size, |id, _, seen| {
+            if let Some(region) = part_behind(window, monitor, frame_size, seen)
+                && copies.get(&id).is_none_or(|(at, _)| *at != region)
+                && let Ok(mut copy) = SamePixels::new(device)
+            {
+                copy.keep(context, texture, region);
+                copies.insert(id, (region, copy));
+            }
+            0.0
+        });
+    }
+
     /// Remembers a present of the glass at `window`; `partial` is in window pixels.
     pub(crate) fn presented(&mut self, window: ScreenRect, partial: Option<ScreenRect>) {
         if self.state.is_empty() {
@@ -385,9 +411,14 @@ impl WatchFeed {
             return Vec::new();
         }
         let (copies, owed) = (&self.copies, &self.owed);
-        // A watch is not still while an answer may yet say that it changed.
-        self.state.poll_unless(now, |id, rect| {
-            let open = copies.get(&id).is_some_and(|(_, copy)| copy.is_open());
+        // A watch is not still while an answer may yet say that it changed during its rest. What
+        // came after that is another change: there may be an open answer in every tick.
+        self.state.poll_unless(now, |id, rect, rested| {
+            let copy = copies.get(&id).map(|(_, copy)| copy);
+            if copy.is_some_and(|copy| copy.counted_at >= Some(rested)) {
+                return false;
+            }
+            let open = copy.is_some_and(SamePixels::is_open);
             open || owed.as_ref().is_some_and(|areas| {
                 let Some(areas) = areas else { return true };
                 let seen = rect.edges();

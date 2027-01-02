@@ -686,6 +686,14 @@ impl GlassRenderer {
                 .filter(|_| got_new_frame || owed)
                 .map(|f| (self.capture.device(), self.capture.context(), f.texture())),
         );
+        if let (Capture::Monitor(m), Some(f)) = (&self.capture, frame) {
+            let (size, pixels) = (
+                (f.width(), f.height()),
+                (m.device(), m.context(), f.texture()),
+            );
+            self.watches
+                .keep_missing(Instant::now(), f.monitor_rect(), size, pixels);
+        }
 
         let solid = self.solid.rgb.is_some();
         if solid {
