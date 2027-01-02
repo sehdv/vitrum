@@ -214,6 +214,26 @@ fn a_watch_is_not_still_while_an_answer_is_open() {
     }
 }
 
+/// A video on a slow graphics card: there is an open answer after every tick.
+#[test]
+fn a_change_is_reported_although_an_answer_is_always_open() {
+    let mut f = Feed::new();
+    assert_eq!(f.poll(500), [Still]);
+    f.late(1);
+    let mut heard = Vec::new();
+    for i in 0..30 {
+        let at = 1000 + 20 * i;
+        // The answer to the last frame comes, and the next frame's is late too.
+        f.tick(at);
+        f.feed.copies[&WatchId(0)].1.late.set(1);
+        f.frame(at, 100 + i as usize);
+        assert!(f.feed.is_open(), "{i}");
+        heard.extend(f.poll(at));
+    }
+    // No `Still` while it goes on.
+    assert_eq!(heard, [Changed]);
+}
+
 #[test]
 fn a_frame_during_an_open_answer_is_compared_after_it() {
     // The white pixels of the compared frame and of the one that comes while it is open.

@@ -31,7 +31,7 @@ impl WatchRect {
     };
 
     /// `[left, top, right, bottom]`, or `None` for an empty or non-finite rect.
-    fn edges(self) -> Option<[f64; 4]> {
+    pub(crate) fn edges(self) -> Option<[f64; 4]> {
         let finite = [self.x, self.y, self.width, self.height]
             .iter()
             .all(|v| v.is_finite());
@@ -169,6 +169,15 @@ impl WatchState {
 
     /// The events that are due, in the order of their ids, at most one per watch.
     pub fn poll(&mut self, now: Instant) -> Vec<BackdropEvent> {
+        self.poll_unless(now, |_, _| false)
+    }
+
+    /// Like [`Self::poll`], but a watch for which `unsure` holds is not `Still` yet.
+    pub(crate) fn poll_unless(
+        &mut self,
+        now: Instant,
+        unsure: impl Fn(WatchId, WatchRect) -> bool,
+    ) -> Vec<BackdropEvent> {
         let mut events = Vec::new();
         if !self.advance(now) {
             return events;
@@ -179,7 +188,10 @@ impl WatchState {
             }
             let (phase, kind) = match entry.phase {
                 Phase::Woke => (Phase::Busy, BackdropEventKind::Changed),
-                Phase::Busy if now >= entry.last_change + entry.watch.still_after => {
+                Phase::Busy
+                    if now >= entry.last_change + entry.watch.still_after
+                        && !unsure(id, entry.watch.rect) =>
+                {
                     (Phase::Resting, BackdropEventKind::Still)
                 }
                 _ => continue,

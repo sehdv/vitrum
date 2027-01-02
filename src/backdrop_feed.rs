@@ -381,11 +381,19 @@ impl WatchFeed {
     }
 
     pub(crate) fn poll(&mut self, now: Instant) -> Vec<BackdropEvent> {
-        // A watch is not still while an answer may yet say that it changed.
-        if self.paused || self.is_open() || self.owed.is_some() {
+        if self.paused {
             return Vec::new();
         }
-        self.state.poll(now)
+        let (copies, owed) = (&self.copies, &self.owed);
+        // A watch is not still while an answer may yet say that it changed.
+        self.state.poll_unless(now, |id, rect| {
+            let open = copies.get(&id).is_some_and(|(_, copy)| copy.is_open());
+            open || owed.as_ref().is_some_and(|areas| {
+                let Some(areas) = areas else { return true };
+                let seen = rect.edges();
+                seen.is_some_and(|seen| changed_px(Changed::Areas(areas), seen) > 0.0)
+            })
+        })
     }
 }
 
