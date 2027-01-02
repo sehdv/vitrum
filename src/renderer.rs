@@ -263,6 +263,7 @@ pub struct GlassRenderer {
     watches: WatchFeed,
     calm: CalmState,
     calm_gpu: Option<CalmGpu>,
+    still_part: Option<renderer_sense::StillPart>,
     grid: GridState,
     solid: SolidBackdrop,
     outline: GlassOutline,
@@ -366,6 +367,7 @@ impl GlassRenderer {
             watches: WatchFeed::default(),
             calm: CalmState::default(),
             calm_gpu: None,
+            still_part: None,
             grid: GridState::default(),
             solid: SolidBackdrop::default(),
             outline: GlassOutline::default(),
@@ -622,7 +624,9 @@ impl GlassRenderer {
         // Calm follows at the pace of the effects: every tick is due until it has caught up.
         // shortcut: a long calm time redraws each tick until then (30 s: about 3 minutes), also
         // when the pass draws nothing; ask the pass whether a draw is due if that costs too much.
-        let settling = self.calm_gpu.as_ref().is_some_and(|c| c.pass.is_settling());
+        // A solid pane runs no pass, so the history would never get there.
+        let settling = self.solid.rgb.is_none()
+            && self.calm_gpu.as_ref().is_some_and(|c| c.pass.is_settling());
         if settling {
             self.dirty = true;
         }
@@ -813,44 +817,20 @@ impl GlassRenderer {
         // Calm glass reads its history for both pictures. It holds only the window's part,
         // stretched over the window as the live pictures are, so the shader reads all of it.
         let (sharp_srv, blur_srv, uv_rect) = if calm_on {
-            let calm = match &mut self.calm_gpu {
-                Some(calm) => calm,
-                none => none.insert(CalmGpu::new(&device)?),
-            };
-            let size = (frame.width(), frame.height());
-            let place = match &self.capture {
-                Capture::Monitor(_) => (win_rect, frame.monitor_rect(), size, blur_size.is_some()),
-                // A new picture may differ in size and area: calm follows it, so neither counts.
-                // shortcut: without blur the history is as large as the window's texels, so a picture
-                // at another scale on screen still jumps; resample the history if that shows.
-                Capture::Still(_) => (win_rect, win_rect, (0, 0), blur_size.is_some()),
-            };
-            // Another amount of blur is another picture to follow, also on a still backdrop.
-            let blur = (blur_passes, resolved_look.blur_offset);
-            if std::mem::replace(&mut self.calm.blur, blur) != blur {
-                calm.pass.note_new_backdrop();
-            }
-            if self.calm.moved(place) {
-                calm.pass.reset();
-            }
-            let (current, size) = match blur_size {
-                Some(size) => (blur_srv, size),
-                None => {
-                    let monitor = frame.monitor_rect();
-                    let part = crop_screen_rect_to_texture(win_rect, monitor, size.0, size.1)
-                        .ok_or(CaptureError::EmptyRegion)?;
-                    calm.copy_part(&device, &context, frame.texture(), part)?
-                }
-            };
-            let dt = self.calm.dt(now, settling);
-            let params = self.calm.params;
-            let picture = calm
-                .pass
-                .run(&device, &context, &current, size, params, dt)?;
-            #[cfg(test)]
-            {
-                calm.shown = Some(picture.clone());
-            }
+            let picture = self.calm.picture(
+                &mut self.calm_gpu,
+                &mut self.still_part,
+                &self.capture,
+                frame,
+                win_rect,
+                &sharp_srv,
+                blur_srv,
+                blur_size,
+                uv_rect,
+                (blur_passes, resolved_look.blur_offset),
+                now,
+                settling,
+            )?;
             (picture.clone(), picture, [0.0, 0.0, 1.0, 1.0])
         } else {
             (sharp_srv, blur_srv, uv_rect)
