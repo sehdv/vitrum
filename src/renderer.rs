@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
 
 use crate::backdrop::{BackdropArea, BackdropImage};
 use crate::backdrop_feed::{
-    CalmGpu, CalmState, GridState, WatchFeed, centre_sample, changed_behind, reading_region,
+    CalmGpu, CalmState, GridState, WatchFeed, centre_sample, reading_region,
 };
 use crate::blur::BlurPyramid;
 use crate::d3d::SrvCache;
@@ -692,7 +692,7 @@ impl GlassRenderer {
             && new_frame.is_some_and(|f| {
                 let size = (f.width(), f.height());
                 let (dirty, monitor) = (f.dirty_regions(), f.monitor_rect());
-                self.calm.changed(dirty, win_rect, monitor, size)
+                self.calm.changed_seen(dirty, win_rect, monitor, size, pixels)
                     // Frames without a list, or our present in other pieces, may change nothing.
                     && !(got_new_frame
                         && behind_window(win_rect, monitor, size)
@@ -895,8 +895,9 @@ impl GlassRenderer {
         };
         let size = (frame.width(), frame.height());
         let (dirty, monitor) = (frame.dirty_regions(), frame.monitor_rect());
-        let changed =
-            got_new_frame && changed_behind(&mut self.grid.echo, dirty, window, monitor, size);
+        let (device, context) = (self.capture.device(), self.capture.context());
+        let pixels = Some((device, context, frame.texture()));
+        let changed = got_new_frame && self.grid.changed_seen(dirty, window, monitor, size, pixels);
         // Not the tick's start: waiting for the first frame can take long.
         let now = Instant::now();
         // A failed poll has turned the grid off.

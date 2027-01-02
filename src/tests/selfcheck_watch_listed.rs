@@ -45,34 +45,36 @@ fn only_watches_listed_and_different_hear_a_listed_frame() {
     const HALF: &[WatchRect] = &[area(0.0, 0.0, 60.0, 80.0)];
     const SPOT: &[WatchRect] = &[area(10.0, 10.0, 2.0, 2.0)];
     const BESIDE: &[WatchRect] = &[area(130.0, 0.0, 10.0, 10.0)];
-    let (left, right) = ((11.0, 11.0), (90.0, 40.0));
-    // Areas, differing pixels, the comparison that fails, who hears, comparisons, differs.
+    // Areas, differing pixels as (place, number), the comparison that fails, who hears,
+    // comparisons.
     type Case = (
         &'static [WatchRect],
-        Vec<(f64, f64)>,
+        &'static [((f64, f64), u64)],
         Option<usize>,
         &'static [u32],
         usize,
-        bool,
     );
-    let cases: [Case; 12] = [
-        (&[], vec![left], None, &[], 0, false),
-        (BESIDE, vec![left], None, &[], 0, false),
-        // The window as a whole is compared first.
-        (ALL, vec![], None, &[], 1, false),
-        (ALL, vec![left], None, &[0, 2], 4, true),
-        (ALL, vec![right], None, &[1, 2], 4, true),
-        (HALF, vec![left, right], None, &[0, 2], 3, true),
-        // Four listed pixels are under the threshold of the watch on all, which is compared
-        // all the same.
-        (SPOT, vec![left], None, &[0], 3, true),
-        (SPOT, vec![], None, &[], 1, false),
-        (ALL, vec![], Some(0), &[0, 1, 2], 1, true),
-        (ALL, vec![left], Some(1), &[0, 1, 2], 2, true),
-        (ALL, vec![right], Some(2), &[1, 2], 3, true),
-        (ALL, vec![left], Some(3), &[0, 2], 4, true),
+    const L: ((f64, f64), u64) = ((11.0, 11.0), 16);
+    const R: ((f64, f64), u64) = ((90.0, 40.0), 16);
+    let cases: [Case; 13] = [
+        (&[], &[L], None, &[], 0),
+        (BESIDE, &[L], None, &[], 0),
+        (ALL, &[], None, &[], 3),
+        (ALL, &[L], None, &[0, 2], 3),
+        (ALL, &[R], None, &[1, 2], 3),
+        // One differing pixel is under the threshold of the watch on all.
+        (ALL, &[((11.0, 11.0), 1)], None, &[0], 3),
+        (HALF, &[L, R], None, &[0, 2], 2),
+        // The count decides, not the listed area.
+        (SPOT, &[L], None, &[0, 2], 2),
+        (SPOT, &[], None, &[], 2),
+        // Without an answer the listed pixels count, and no more is asked.
+        (ALL, &[], Some(0), &[0, 1, 2], 1),
+        (ALL, &[L], Some(1), &[0, 1, 2], 2),
+        (ALL, &[R], Some(2), &[1, 2], 3),
+        (SPOT, &[], Some(0), &[0], 1),
     ];
-    for (areas, differing, fail_at, woke, compared, expected) in cases {
+    for (areas, differing, fail_at, woke, compared) in cases {
         let start = Instant::now();
         let mut state = WatchState::default();
         for (id, (rect, min)) in (0..).zip(watches) {
@@ -83,24 +85,25 @@ fn only_watches_listed_and_different_hear_a_listed_frame() {
         let rested = start + Duration::from_millis(30);
         state.poll(rested);
         let mut calls = 0;
-        let differs = note_compared(
+        note_compared(
             &mut state,
             rested,
             (120, 80),
             Listed::Areas(areas),
-            |[l, t, r, b]| {
+            |_, [l, t, r, b]| {
                 calls += 1;
-                let same = !differing
+                let count = differing
                     .iter()
-                    .any(|&(x, y)| x >= l && x < r && y >= t && y < b);
-                (fail_at != Some(calls - 1)).then_some(same)
+                    .filter(|&&((x, y), _)| x >= l && x < r && y >= t && y < b)
+                    .map(|&(_, n)| n)
+                    .sum();
+                (fail_at != Some(calls - 1)).then_some(count)
             },
         );
         let heard: Vec<_> = state.poll(rested).iter().map(|e| e.id.0).collect();
-        let case = (areas, &differing, fail_at);
+        let case = (areas, differing, fail_at);
         assert_eq!(heard, woke, "{case:?}");
         assert_eq!(calls, compared, "{case:?}");
-        assert_eq!(differs, expected, "{case:?}");
     }
 }
 
@@ -229,7 +232,7 @@ fn a_listed_frame_is_believed_only_where_pixels_differ() {
     assert_eq!(f.step(1000, &[right], &whole, true), [(1, Changed)]);
     f.rest();
 
-    // Without pixels the list counts, and so it does with a copy from before a move.
+    // Without pixels the list counts, and so it does without a copy after a move.
     let both = [(0, Changed), (1, Changed)];
     assert_eq!(f.step(1000, &[right], &whole, false), both, "no pixels");
     f.rest();
@@ -238,7 +241,7 @@ fn a_listed_frame_is_believed_only_where_pixels_differ() {
     f.feed.note_with(f.now, f.window, None, None);
     assert_eq!(f.heard(), both, "moved");
     f.rest();
-    assert_eq!(f.step(1000, &[right], &whole, true), both, "old copy");
+    assert_eq!(f.step(1000, &[right], &whole, true), both, "no copy yet");
     f.rest();
     assert_eq!(f.step(1000, &[right], &whole, true), none, "new copy");
 }
@@ -277,32 +280,43 @@ fn has(a: TextureRegion, (x, y): (u32, u32)) -> bool {
 /// Places of a picture, as the test draws them.
 type Spots<'a> = &'a [(u32, u32)];
 
-/// Who has to hear a frame, from the pixels counted one by one: a watch whose rect, rounded out
-/// to whole pixels, has a pixel on the monitor that differs from the last frame, and whose listed
-/// (without a list: whole) area reaches its threshold.
+/// The pixels `[left, top, right, bottom]` a watch's copy covers, and the white ones then.
+type Seen = Option<([i32; 4], Vec<(u32, u32)>)>;
+
+/// Who has to hear a frame, from the pixels counted one by one: a watch whose rect the frame
+/// lists (without a list: any) counts the pixels of its part, rounded out to whole ones and on the
+/// monitor, that differ from its copy; without a copy the listed (whole) area.
 fn oracle(
     watches: &[Watch],
     window: (i32, i32, i32, i32),
-    (before, now): (Spots, Spots),
+    now: Spots,
     dirty: Option<&[TextureRegion]>,
+    seen: &mut [Seen],
 ) -> Vec<u32> {
     let (x, y, width, height) = window;
     let mut heard = Vec::new();
-    for (id, watch) in (0..).zip(watches) {
+    for ((id, watch), seen) in (0..).zip(watches).zip(seen) {
         let r = watch.rect;
         let (l, t) = (f64::from(r.x).max(0.0), f64::from(r.y).max(0.0));
         let right = (f64::from(r.x) + f64::from(r.width)).min(f64::from(width));
         let bottom = (f64::from(r.y) + f64::from(r.height)).min(f64::from(height));
         if l >= right || t >= bottom {
+            *seen = None;
             continue;
         }
-        let (mut listed, mut differs) = (0.0, false);
+        let part = [
+            (x + l.floor() as i32).max(0),
+            (y + t.floor() as i32).max(0),
+            (x + right.ceil() as i32).min(200),
+            (y + bottom.ceil() as i32).min(120),
+        ];
+        let empty = part[0] >= part[2] || part[1] >= part[3];
+        let mut listed = 0.0;
         for wy in t.floor() as i32..bottom.ceil() as i32 {
             for wx in l.floor() as i32..right.ceil() as i32 {
                 let (fx, fy) = (x + wx, y + wy);
                 let on = (0..200).contains(&fx) && (0..120).contains(&fy);
                 let at = (fx.max(0) as u32, fy.max(0) as u32);
-                differs |= on && before.contains(&at) != now.contains(&at);
                 // Listed areas are in the frame, so only pixels on the monitor can be in one.
                 if on && dirty.is_some_and(|d| d.iter().any(|&a| has(a, at))) {
                     let across = right.min(f64::from(wx + 1)) - l.max(f64::from(wx));
@@ -311,12 +325,31 @@ fn oracle(
                 }
             }
         }
-        let px = match dirty {
-            Some(_) => listed,
-            None => (right - l) * (bottom - t),
+        if dirty.is_none() {
+            listed = (right - l) * (bottom - t);
+        }
+        let held = seen.as_ref().filter(|(at, _)| *at == part);
+        let px = match held {
+            _ if listed == 0.0 || empty => 0.0,
+            Some((_, before)) => {
+                let mut count = 0;
+                for py in part[1] as u32..part[3] as u32 {
+                    for px in part[0] as u32..part[2] as u32 {
+                        count += u32::from(before.contains(&(px, py)) != now.contains(&(px, py)));
+                    }
+                }
+                f64::from(count)
+            }
+            None => listed,
         };
-        if differs && px >= f64::from(watch.min_change_px) {
+        let counted = px >= f64::from(watch.min_change_px);
+        if counted {
             heard.push(id);
+        }
+        if empty {
+            *seen = None;
+        } else if counted || held.is_none() {
+            *seen = Some((part, now.to_vec()));
         }
     }
     heard
@@ -350,6 +383,7 @@ fn attack_over_listed_frames_against_counted_pixels() {
             assert!(feed.state.set(WatchId(id), Some(watch), now));
         }
         let mut white: Vec<(u32, u32)> = Vec::new();
+        let mut seen: Vec<Seen> = vec![None; 6];
         for step in 0..120 {
             if step > 0 && rng.below(8) == 0 {
                 let id = rng.below(6);
@@ -406,12 +440,10 @@ fn attack_over_listed_frames_against_counted_pixels() {
                 .collect();
             now += Duration::from_secs(1);
             feed.poll(now);
-            // The first note counts everything and wakes no watch that has not rested.
-            let expected = if step == 0 {
-                vec![]
-            } else {
-                oracle(&watches, (x, y, width, height), (&before, &white), dirty)
-            };
+            // The first note counts everything, wakes no watch that has not rested and takes the
+            // copies.
+            let listed = if step == 0 { Some(&[][..]) } else { dirty };
+            let expected = oracle(&watches, (x, y, width, height), &white, listed, &mut seen);
             let case = (x, y, width, height, step, dirty, &before, &white, &watches);
             assert_eq!(heard, expected, "{case:?}");
             frames += 1;
@@ -452,10 +484,14 @@ fn attack_lists_of_nothing_and_a_stalled_comparison() {
         let start = Instant::now();
         let mut state = fresh(start);
         let rested = start + Duration::from_millis(30);
-        let differs = note_compared(&mut state, rested, (120, 80), Listed::Areas(areas), |_| {
-            unreachable!("nothing listed: {areas:?}")
-        });
-        assert!(!differs && state.poll(rested).is_empty(), "{areas:?}");
+        note_compared(
+            &mut state,
+            rested,
+            (120, 80),
+            Listed::Areas(areas),
+            |_, _| unreachable!("nothing listed: {areas:?}"),
+        );
+        assert!(state.poll(rested).is_empty(), "{areas:?}");
         cases += 1;
     }
     // Every set of touched watches, every differing set, a failure at every comparison.
@@ -470,42 +506,30 @@ fn attack_lists_of_nothing_and_a_stalled_comparison() {
             .map(|id| area(lefts[id], 0.0, 10.0, 10.0))
             .collect();
         let mut asked: Vec<[f64; 4]> = Vec::new();
-        let differs = note_compared(
+        note_compared(
             &mut state,
             rested,
             (120, 80),
             Listed::Areas(&areas),
-            |seen| {
+            |_, seen| {
                 asked.push(seen);
-                // The whole window, then a watch.
-                let same = if seen[2] - seen[0] > 10.0 {
-                    differing == 0
-                } else {
-                    differing & (1 << (seen[0] as u32 / 30)) == 0
-                };
-                (asked.len() - 1 != fail_at).then_some(same)
+                let differs = differing & (1 << (seen[0] as u32 / 30)) != 0;
+                (asked.len() - 1 != fail_at).then_some(if differs { 100 } else { 0 })
             },
         );
         let case = (touched, differing, fail_at);
         let heard: Vec<u32> = state.poll(rested).iter().map(|e| e.id.0).collect();
-        let stalled = fail_at < asked.len();
-        if stalled {
+        if fail_at < asked.len() {
             assert_eq!(asked.len(), fail_at + 1, "asked after no answer: {case:?}");
-            assert!(differs, "{case:?}");
         }
         for id in 0..4 {
             let listed = touched & (1 << id) != 0;
-            // Without a failure only what differs; with one, nothing is taken as unchanged
-            // without an answer.
-            let answered = asked
-                .iter()
-                .take(fail_at)
-                .any(|s| s[2] - s[0] == 10.0 && s[0] as u32 / 30 == id);
-            let unchanged = differing & (1 << id) == 0 && (answered || !stalled);
-            let whole_same = differing == 0 && fail_at != 0;
+            // Only what differs; nothing is taken as unchanged without an answer.
+            let answered = asked.iter().take(fail_at).any(|s| s[0] as u32 / 30 == id);
+            let unchanged = differing & (1 << id) == 0 && answered;
             assert_eq!(
                 heard.contains(&id),
-                listed && !unchanged && !whole_same,
+                listed && !unchanged,
                 "watch {id}: {case:?}"
             );
         }

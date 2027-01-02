@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_QUERY_DESC,
-    D3D11_QUERY_OCCLUSION_PREDICATE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
-    ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView,
+    D3D11_QUERY_OCCLUSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, ID3D11Buffer,
+    ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView,
     ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -14,7 +14,6 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8X8_UNORM, DXGI_FORMAT_B8G8R8X8_UNORM_SRGB, DXGI_FORMAT_R8_UNORM,
     DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R10G10B10A2_UNORM,
 };
-use windows_core::BOOL;
 
 use crate::shader::{
     FULLSCREEN_VS_HLSL, create_constant_buffer, create_pixel_shader, create_vertex_shader,
@@ -27,12 +26,12 @@ use crate::types::{CaptureError, TextureRegion};
 const SAME_PS_HLSL: &str = r#"
 Texture2D<float4> current : register(t0);
 Texture2D<float4> kept : register(t1);
-cbuffer Origin : register(b0) { uint2 origin; uint2 at; };
+cbuffer Origin : register(b0) { uint2 origin; uint2 pad; };
 
 float4 ps_same(float4 pos : SV_Position) : SV_Target {
     uint2 p = uint2(pos.xy);
     float4 a = current.Load(int3(p + origin, 0));
-    float4 b = kept.Load(int3(p + at, 0));
+    float4 b = kept.Load(int3(p, 0));
     if (all(asuint(a) == asuint(b))) discard;
     return 1.0;
 }
@@ -132,23 +131,18 @@ impl SamePixels {
         region: TextureRegion,
         wait: Duration,
     ) -> bool {
-        let whole = clip(texture, region).filter(|(_, r)| {
-            let kept = self.kept.as_ref();
-            kept.is_some_and(|k| (r.width, r.height) == k.size)
-        });
-        whole.is_some() && self.compare(context, texture, region, (0, 0), wait) == Some(true)
+        self.compare(context, texture, region, wait) == Some(0)
     }
 
-    /// Like [`Self::same`] for a part of the copy: `region` of `texture` against the pixels of the
-    /// same size from `at` on in it. `None`: no answer, by an error or a late one.
-    pub(crate) fn same_part(
+    /// How many pixels of `region` of `texture` differ from the kept copy, which has its size.
+    /// `None`: no answer, by an error or a late one.
+    pub(crate) fn differing(
         &self,
         context: &ID3D11DeviceContext,
         texture: &ID3D11Texture2D,
         region: TextureRegion,
-        at: (u32, u32),
-    ) -> Option<bool> {
-        self.compare(context, texture, region, at, WAIT)
+    ) -> Option<u64> {
+        self.compare(context, texture, region, WAIT)
     }
 
     fn compare(
@@ -156,16 +150,11 @@ impl SamePixels {
         context: &ID3D11DeviceContext,
         texture: &ID3D11Texture2D,
         region: TextureRegion,
-        at: (u32, u32),
         wait: Duration,
-    ) -> Option<bool> {
+    ) -> Option<u64> {
         let kept = self.kept.as_ref()?;
         let (format, r) = clip(texture, region)?;
-        let inside = |at: u32, part: u32, all: u32| at.checked_add(part).is_some_and(|e| e <= all);
-        if format != kept.format
-            || !inside(at.0, r.width, kept.size.0)
-            || !inside(at.1, r.height, kept.size.1)
-        {
+        if (format, (r.width, r.height)) != (kept.format, kept.size) {
             return None;
         }
         let mut current = None;
@@ -176,20 +165,20 @@ impl SamePixels {
         };
         if viewed.is_err()
             || current.is_none()
-            || update_constant_buffer(context, &self.origin, &[r.x, r.y, at.0, at.1]).is_err()
+            || update_constant_buffer(context, &self.origin, &[r.x, r.y, 0, 0]).is_err()
         {
             return None;
         }
         // A new query each time: one asked again while its last answer is pending can hand out
         // that old answer.
         let query = D3D11_QUERY_DESC {
-            Query: D3D11_QUERY_OCCLUSION_PREDICATE,
+            Query: D3D11_QUERY_OCCLUSION,
             MiscFlags: 0,
         };
-        let mut any_passed = None;
-        // SAFETY: `query` is a valid descriptor and `any_passed` a valid out-slot.
-        let created = unsafe { self.device.CreateQuery(&query, Some(&mut any_passed)) };
-        let (Ok(()), Some(any_passed)) = (created, any_passed) else {
+        let mut passing = None;
+        // SAFETY: `query` is a valid descriptor and `passing` a valid out-slot.
+        let created = unsafe { self.device.CreateQuery(&query, Some(&mut passing)) };
+        let (Ok(()), Some(passing)) = (created, passing) else {
             return None;
         };
         let viewport = D3D11_VIEWPORT {
@@ -214,39 +203,39 @@ impl SamePixels {
             context.PSSetShader(&self.ps, None);
             context.PSSetConstantBuffers(0, Some(&[Some(self.origin.clone())]));
             context.PSSetShaderResources(0, Some(&[current, Some(kept.srv.clone())]));
-            context.Begin(&any_passed);
+            context.Begin(&passing);
             context.Draw(3, 0);
-            context.End(&any_passed);
+            context.End(&passing);
             context.PSSetShaderResources(0, Some(&[None, None]));
             context.OMSetRenderTargets(None, None);
         }
         let start = Instant::now();
         loop {
             // A pending query succeeds too (S_FALSE) but leaves this untouched.
-            let mut passed = BOOL(-1);
-            // SAFETY: A predicate query writes one BOOL, and `passed` is one.
+            let mut passed = u64::MAX;
+            // SAFETY: An occlusion query writes one u64, and `passed` is one.
             let read = unsafe {
                 context.GetData(
-                    &any_passed,
+                    &passing,
                     Some((&raw mut passed).cast()),
-                    size_of::<BOOL>() as u32,
+                    size_of::<u64>() as u32,
                     0,
                 )
             };
             if read.is_err() {
                 return None;
             }
-            match passed.0 {
+            match passed {
                 // A removed device may answer with zeros.
                 // SAFETY: Plain status call on a live device.
                 0 => {
                     return unsafe { self.device.GetDeviceRemovedReason() }
                         .is_ok()
-                        .then_some(true);
+                        .then_some(0);
                 }
-                -1 if start.elapsed() < wait => std::thread::yield_now(),
-                -1 => return None,
-                _ => return Some(false),
+                u64::MAX if start.elapsed() < wait => std::thread::yield_now(),
+                u64::MAX => return None,
+                count => return Some(count),
             }
         }
     }

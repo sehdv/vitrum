@@ -1,5 +1,6 @@
 //! What the watches and calm glass learn from captured frames, apart from the renderer that feeds them.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D11::{
@@ -12,7 +13,7 @@ use crate::calm::{CalmParams, CalmPass};
 use crate::dirty::DEFAULT_BLUR_HALO_PX;
 use crate::grid_reader::GridReader;
 use crate::same_pixels::SamePixels;
-use crate::sensor::{BackdropEvent, Changed, WatchRect, WatchState, changed_px};
+use crate::sensor::{BackdropEvent, Changed, WatchId, WatchRect, WatchState, changed_px};
 use crate::types::{CaptureError, ScreenRect, TextureRegion, crop_screen_rect_to_texture};
 
 /// New frames after a present that may carry its echo: a frame already queued
@@ -70,8 +71,8 @@ pub(crate) fn covers(target: TextureRegion, parts: &[TextureRegion]) -> bool {
 ///
 /// Windows reports a present as a change of exactly that rectangle, or of pieces
 /// that make it up when something else changed too.
-// shortcut: a real change of exactly such a rectangle looks the same and is
-// missed; only Windows could tell the two apart.
+// A real change of exactly such a rectangle looks the same here; where pixels can be
+// compared, they tell the two apart.
 pub(crate) fn changed_in_window(
     dirty: Option<&[TextureRegion]>,
     window: ScreenRect,
@@ -165,85 +166,64 @@ pub(crate) struct WatchFeed {
     pub(crate) noted: Option<ScreenRect>,
     pub(crate) echo: Option<Echo>,
     pub(crate) paused: bool,
-    /// What lay behind the window at the last look, for the frames without a list.
-    pub(crate) looked: Option<SamePixels>,
-    /// The copy in `looked` is from before a move or not made yet.
-    stale: bool,
+    /// Each watch's part of the frame as it was when the watch last counted a change, and where
+    /// that part was.
+    // shortcut: a watch without a copy counts the listed area, also the first change after it
+    // was set on a still screen; hand the last frame in here when that matters.
+    pub(crate) copies: BTreeMap<WatchId, (TextureRegion, SamePixels)>,
 }
 
 /// The device, context and texture of a new frame.
-type Pixels<'a> = (
+pub(crate) type Pixels<'a> = (
     &'a ID3D11Device,
     &'a ID3D11DeviceContext,
     &'a ID3D11Texture2D,
 );
 
-/// Notes a frame without a list: each watch hears a change unless `same` says that its part of
-/// the window, `[left, top, right, bottom]`, looks as before. See [`note_compared`].
-pub(crate) fn note_unlisted(
-    state: &mut WatchState,
-    now: Instant,
-    window: (u32, u32),
-    same: impl FnMut([f64; 4]) -> Option<bool>,
-) -> bool {
-    note_compared(state, now, window, Changed::Everything, same)
-}
-
 /// Notes a frame of which `changed` is listed; Windows also lists pixels that stayed as they were.
-/// A watch that the list touches hears a change unless `same` says that the window as a whole or
-/// the watch's part of it looks as before. After one `None` it is not asked again, so a stalled
-/// GPU costs one wait. Returns `true` if the window as a whole may differ: the copy that `same`
-/// compares with is then renewed, also for what no watch covers yet.
+/// A watch that the list touches counts the pixels that `differing` finds in its part of the
+/// window, `[left, top, right, bottom]`, and without an answer the listed ones. After one `None`
+/// it is not asked again, so a stalled GPU costs one wait. Returns each watch with its part and
+/// whether it counted a change.
 pub(crate) fn note_compared(
     state: &mut WatchState,
     now: Instant,
-    (width, height): (u32, u32),
+    window: (u32, u32),
     changed: Changed<'_>,
-    mut same: impl FnMut([f64; 4]) -> Option<bool>,
-) -> bool {
-    let all = [0.0, 0.0, f64::from(width), f64::from(height)];
-    if changed_px(changed, all) == 0.0 {
-        return false;
-    }
-    let whole = same(all);
-    let mut stalled = whole.is_none();
-    state.note_by(now, (width, height), |seen| {
-        let px = changed_px(changed, seen);
-        if px == 0.0 || whole == Some(true) {
-            return 0.0;
+    mut differing: impl FnMut(WatchId, [f64; 4]) -> Option<u64>,
+) -> Vec<(WatchId, [f64; 4], bool)> {
+    let mut stalled = false;
+    let mut looked = Vec::new();
+    state.note_by(now, window, |id, min, seen| {
+        let mut px = changed_px(changed, seen);
+        if px > 0.0 {
+            let answer = if stalled { None } else { differing(id, seen) };
+            stalled |= answer.is_none();
+            px = answer.map_or(px, |count| count as f64);
         }
-        let answer = if stalled { None } else { same(seen) };
-        stalled |= answer.is_none();
-        if answer == Some(true) { 0.0 } else { px }
+        looked.push((id, seen, px >= f64::from(min.max(1))));
+        px
     });
-    whole != Some(true)
+    looked
 }
 
-/// Whether `seen`, a part of the window as `[left, top, right, bottom]`, has the pixels of `looked`.
-fn same_behind(
-    looked: &SamePixels,
-    (context, texture): (&ID3D11DeviceContext, &ID3D11Texture2D),
+/// The part of the frame behind `seen`, a part of the window as `[left, top, right, bottom]`;
+/// `None` off the monitor, where nothing is captured.
+fn part_behind(
     window: ScreenRect,
     monitor: ScreenRect,
     (width, height): (u32, u32),
-) -> impl FnMut([f64; 4]) -> Option<bool> {
-    let whole = crop_screen_rect_to_texture(window, monitor, width, height);
-    move |[l, t, r, b]| {
-        let x = |v: f64| window.left.saturating_add(v as i32);
-        let y = |v: f64| window.top.saturating_add(v as i32);
-        let part = ScreenRect {
-            left: x(l.floor()),
-            top: y(t.floor()),
-            right: x(r.ceil()),
-            bottom: y(b.ceil()),
-        };
-        let part = crop_screen_rect_to_texture(part, monitor, width, height);
-        // Off the monitor nothing is captured, so nothing differs.
-        whole.zip(part).map_or(Some(true), |(whole, part)| {
-            let at = (part.x - whole.x, part.y - whole.y);
-            looked.same_part(context, texture, part, at)
-        })
-    }
+    [l, t, r, b]: [f64; 4],
+) -> Option<TextureRegion> {
+    let x = |v: f64| window.left.saturating_add(v as i32);
+    let y = |v: f64| window.top.saturating_add(v as i32);
+    let part = ScreenRect {
+        left: x(l.floor()),
+        top: y(t.floor()),
+        right: x(r.ceil()),
+        bottom: y(b.ceil()),
+    };
+    crop_screen_rect_to_texture(part, monitor, width, height)
 }
 
 /// The changed areas of a new frame, if known, its monitor rect and its size.
@@ -256,8 +236,7 @@ impl WatchFeed {
         self.note_with(now, window, frame, None);
     }
 
-    /// Like [`Self::note`]; with the frame's `pixels`, a frame changes only the watches whose
-    /// pixels differ.
+    /// Like [`Self::note`]; with the frame's `pixels`, a watch counts only those that differ.
     pub(crate) fn note_with(
         &mut self,
         now: Instant,
@@ -267,65 +246,64 @@ impl WatchFeed {
     ) {
         self.paused = false;
         if self.state.is_empty() {
-            self.looked = None;
+            self.copies.clear();
             return;
         }
         let moved = self.noted != Some(window);
         self.noted = Some(window);
-        self.stale |= moved;
-        if let Some((device, ..)) = pixels
-            && self.looked.is_none()
-        {
-            self.looked = SamePixels::new(device).ok();
-            self.stale = true;
-        }
-        let areas = frame.and_then(|(dirty, monitor, size)| {
-            let presented = Echo::take(&mut self.echo, monitor, size);
-            changed_in_window(dirty, window, monitor, &presented)
-        });
         let size = (window.width(), window.height());
-        // The part of the frame behind the window.
-        let behind = |monitor, (width, height): (u32, u32)| {
-            crop_screen_rect_to_texture(window, monitor, width, height)
-        };
-        let mut differs = false;
-        match (&areas, frame) {
-            _ if moved => self.state.note(now, size, Changed::Everything),
-            (Some(areas), _) => {
-                // A copy from before a move says nothing about this place.
-                if let Some((_, monitor, frame_size)) = frame
-                    && let Some((_, context, texture)) = pixels
-                    && let Some(looked) = &self.looked
-                    && !self.stale
-                {
-                    let pixels = (context, texture);
-                    let same = same_behind(looked, pixels, window, monitor, frame_size);
-                    let changed = Changed::Areas(areas);
-                    differs = note_compared(&mut self.state, now, size, changed, same);
-                } else {
-                    self.state.note(now, size, Changed::Areas(areas));
-                }
-            }
-            (None, Some((_, monitor, frame_size))) => {
-                if let (Some((_, context, texture)), Some(looked)) = (pixels, &self.looked) {
-                    let pixels = (context, texture);
-                    let same = same_behind(looked, pixels, window, monitor, frame_size);
-                    differs = note_unlisted(&mut self.state, now, size, same);
-                } else {
-                    self.state.note(now, size, Changed::Everything);
-                }
-            }
-            // No frame at all.
-            (None, None) => return,
+        if moved {
+            // A copy from before a move says nothing about this place.
+            self.copies.clear();
+            self.state.note(now, size, Changed::Everything);
         }
-        if (self.stale || differs)
-            && let Some((_, context, texture)) = pixels
-            && let Some(looked) = &mut self.looked
-            && let Some((_, monitor, frame_size)) = frame
-            && let Some(region) = behind(monitor, frame_size)
-        {
-            looked.keep(context, texture, region);
-            self.stale = false;
+        let Some((dirty, monitor, frame_size)) = frame else {
+            return;
+        };
+        let mut presented = Echo::take(&mut self.echo, monitor, frame_size);
+        // Our echo changes no pixel, so it is only filtered out where none can be compared.
+        if pixels.is_some() {
+            presented.clear();
+        }
+        let areas = changed_in_window(dirty, window, monitor, &presented);
+        let changed = match &areas {
+            // Already noted; the watches are only visited for their copies.
+            _ if moved => Changed::Areas(&[]),
+            Some(areas) => Changed::Areas(areas),
+            None => Changed::Everything,
+        };
+        let Some((device, context, texture)) = pixels else {
+            self.state.note(now, size, changed);
+            return;
+        };
+        let part = |seen| part_behind(window, monitor, frame_size, seen);
+        let copies = &self.copies;
+        let looked = note_compared(&mut self.state, now, size, changed, |id, seen| {
+            // Off the monitor nothing is captured, so nothing differs.
+            let Some(region) = part(seen) else {
+                return Some(0);
+            };
+            let Some((_, copy)) = copies.get(&id).filter(|(at, _)| *at == region) else {
+                // Nothing to compare with: the listed pixels count, and others are still asked.
+                return Some(changed_px(changed, seen) as u64);
+            };
+            copy.differing(context, texture, region)
+        });
+        self.copies
+            .retain(|id, _| looked.iter().any(|(seen, ..)| seen == id));
+        for (id, seen, counted) in looked {
+            let Some(region) = part(seen) else {
+                continue;
+            };
+            let held = self.copies.get(&id).is_some_and(|(at, _)| *at == region);
+            if held && !counted {
+                continue;
+            }
+            let copy = self.copies.remove(&id).map(|(_, copy)| copy);
+            if let Some(mut copy) = copy.or_else(|| SamePixels::new(device).ok()) {
+                copy.keep(context, texture, region);
+                self.copies.insert(id, (region, copy));
+            }
         }
     }
 
@@ -375,6 +353,49 @@ pub(crate) fn changed_behind(
     })
 }
 
+/// The window's part of the last frame that changed it, for the areas that may be our echo.
+#[derive(Default)]
+pub(crate) struct Kept {
+    copy: Option<SamePixels>,
+    /// The window rect that `copy` was taken behind.
+    of: Option<ScreenRect>,
+}
+
+/// [`changed_behind`], where an area that may be our echo counts if its pixels differ from
+/// `kept`, or if there is nothing to compare them with.
+fn changed_by_pixels(
+    echo: &mut Option<Echo>,
+    kept: &mut Kept,
+    dirty: Option<&[TextureRegion]>,
+    window: ScreenRect,
+    monitor: ScreenRect,
+    size: (u32, u32),
+    pixels: Option<Pixels>,
+) -> bool {
+    let listed = changed_behind(echo, dirty, window, monitor, size);
+    let region = crop_screen_rect_to_texture(window, monitor, size.0, size.1);
+    let (Some((device, context, texture)), Some(region)) = (pixels, region) else {
+        return listed;
+    };
+    let held = kept.of == Some(window);
+    let same = || {
+        let copy = kept.copy.as_ref().filter(|_| held);
+        copy.is_some_and(|copy| copy.same(context, texture, region))
+    };
+    // Only the filter for our echo drops what this finds without one.
+    let changed = listed || changed_behind(&mut None, dirty, window, monitor, size) && !same();
+    if changed || !held {
+        if kept.copy.is_none() {
+            kept.copy = SamePixels::new(device).ok();
+        }
+        if let Some(copy) = &mut kept.copy {
+            copy.keep(context, texture, region);
+            kept.of = Some(window);
+        }
+    }
+    changed
+}
+
 /// The window's brightness grid: when to read it and what has been read.
 #[derive(Default)]
 pub(crate) struct GridState {
@@ -389,6 +410,7 @@ pub(crate) struct GridState {
     /// The window rect of the last tick; `None` counts as moved.
     window: Option<ScreenRect>,
     pub(crate) echo: Option<Echo>,
+    kept: Kept,
     /// Made on the first request.
     pub(crate) reader: Option<GridReader>,
     ready: Option<BackdropGrid>,
@@ -403,6 +425,19 @@ impl GridState {
                 ..Self::default()
             };
         }
+    }
+
+    /// See [`changed_by_pixels`].
+    pub(crate) fn changed_seen(
+        &mut self,
+        dirty: Option<&[TextureRegion]>,
+        window: ScreenRect,
+        monitor: ScreenRect,
+        size: (u32, u32),
+        pixels: Option<Pixels>,
+    ) -> bool {
+        let (echo, kept) = (&mut self.echo, &mut self.kept);
+        changed_by_pixels(echo, kept, dirty, window, monitor, size, pixels)
     }
 
     /// Takes in one tick and returns `true` if a request is due.
@@ -470,6 +505,7 @@ pub(crate) struct CalmState {
     pub(crate) blur: (usize, f32),
     pub(crate) last_run: Option<Instant>,
     pub(crate) echo: Option<Echo>,
+    kept: Kept,
 }
 
 impl CalmState {
@@ -503,6 +539,7 @@ impl CalmState {
     }
 
     /// See [`changed_behind`].
+    #[cfg(test)]
     pub(crate) fn changed(
         &mut self,
         dirty: Option<&[TextureRegion]>,
@@ -511,6 +548,19 @@ impl CalmState {
         size: (u32, u32),
     ) -> bool {
         changed_behind(&mut self.echo, dirty, window, monitor, size)
+    }
+
+    /// See [`changed_by_pixels`].
+    pub(crate) fn changed_seen(
+        &mut self,
+        dirty: Option<&[TextureRegion]>,
+        window: ScreenRect,
+        monitor: ScreenRect,
+        size: (u32, u32),
+        pixels: Option<Pixels>,
+    ) -> bool {
+        let (echo, kept) = (&mut self.echo, &mut self.kept);
+        changed_by_pixels(echo, kept, dirty, window, monitor, size, pixels)
     }
 
     pub(crate) fn presented(&mut self, window: ScreenRect) {
@@ -593,3 +643,7 @@ impl CalmGpu {
 #[cfg(test)]
 #[path = "tests/selfcheck_watch_listed.rs"]
 mod selfcheck_watch_listed;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_watch_count.rs"]
+mod selfcheck_watch_count;

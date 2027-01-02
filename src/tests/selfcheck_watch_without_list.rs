@@ -20,10 +20,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{GlassOptions, GlassRenderer};
-use crate::backdrop_feed::{WatchFeed, note_unlisted};
+use crate::backdrop_feed::{WatchFeed, note_compared};
 use crate::d3d::D3dContext;
 use crate::sensor::BackdropEventKind::{self, Changed, Still};
-use crate::sensor::{Watch, WatchId, WatchRect, WatchState};
+use crate::sensor::{Changed as Listed, Watch, WatchId, WatchRect, WatchState};
 use crate::types::{CaptureConfig, Hwnd, ScreenRect, TextureRegion};
 
 const fn area(x: f32, y: f32, width: f32, height: f32) -> WatchRect {
@@ -49,41 +49,43 @@ fn only_watches_whose_pixels_differ_hear_an_unlisted_frame() {
     // Differing pixels, the comparison that fails, who hears a change, comparisons made.
     type Case = (&'static [(f64, f64)], Option<usize>, &'static [u32], usize);
     let cases: [Case; 8] = [
-        (&[], None, &[], 1),
-        (&[(30.0, 40.0)], None, &[0, 2], 6),
-        (&[(90.0, 40.0)], None, &[1, 2], 6),
-        (&[(5.0, 5.0)], None, &[0, 2, 3], 6),
-        (&[(75.0, 15.0)], None, &[1, 2, 4], 6),
+        (&[], None, &[], 5),
+        (&[(30.0, 40.0)], None, &[0, 2], 5),
+        (&[(90.0, 40.0)], None, &[1, 2], 5),
+        (&[(5.0, 5.0)], None, &[0, 2, 3], 5),
+        (&[(75.0, 15.0)], None, &[1, 2, 4], 5),
         (&[(30.0, 40.0)], Some(0), &[0, 1, 2, 3, 4], 1),
-        (&[(30.0, 40.0)], Some(2), &[0, 1, 2, 3, 4], 3),
-        (&[(90.0, 40.0)], Some(4), &[1, 2, 3, 4], 5),
+        (&[(30.0, 40.0)], Some(2), &[0, 2, 3, 4], 3),
+        (&[(90.0, 40.0)], Some(4), &[1, 2, 4], 5),
     ];
     for (differing, fail_at, woke, compared) in cases {
         let start = Instant::now();
         let mut state = WatchState::default();
         for (id, rect) in (0..).zip(rects) {
-            let watch = Watch::new(rect, Duration::from_millis(20));
+            let mut watch = Watch::new(rect, Duration::from_millis(20));
+            watch.min_change_px = 1;
             assert!(state.set(WatchId(id), Some(watch), start));
         }
         let rested = start + Duration::from_millis(30);
         state.poll(rested);
         let mut calls = 0;
-        let differs = note_unlisted(&mut state, rested, (120, 80), |[l, t, r, b]| {
-            calls += 1;
-            let same = !differing
-                .iter()
-                .any(|&(x, y)| x >= l && x < r && y >= t && y < b);
-            (fail_at != Some(calls - 1)).then_some(same)
-        });
+        note_compared(
+            &mut state,
+            rested,
+            (120, 80),
+            Listed::Everything,
+            |_, [l, t, r, b]| {
+                calls += 1;
+                let differs = differing
+                    .iter()
+                    .any(|&(x, y)| x >= l && x < r && y >= t && y < b);
+                (fail_at != Some(calls - 1)).then_some(u64::from(differs))
+            },
+        );
         let heard: Vec<_> = state.poll(rested).iter().map(|e| e.id.0).collect();
         let case = (differing, fail_at);
         assert_eq!(heard, woke, "{case:?}");
         assert_eq!(calls, compared, "{case:?}");
-        assert_eq!(
-            differs,
-            !differing.is_empty() || fail_at.is_some(),
-            "{case:?}"
-        );
     }
 }
 
@@ -247,7 +249,7 @@ fn a_feed_compares_with_what_it_saw_last() {
         f.feed.state.set(WatchId(id), None, f.now);
     }
     assert_eq!(f.note(&[], None), none, "no watches");
-    assert!(f.feed.looked.is_none());
+    assert!(f.feed.copies.is_empty());
     f.watch();
     assert_eq!(f.note(&[(0, 30)], None), none, "watched again");
     assert_eq!(f.note(&[(0, 30)], None), none, "watched again, same");
@@ -307,7 +309,7 @@ fn attack_a_watch_hears_exactly_the_changes_of_its_own_pixels() {
         let mut now = Instant::now();
         let mins: Vec<u32> = rects
             .iter()
-            .map(|_| [1, 16, 300][rng.below(3) as usize])
+            .map(|_| [1, 2, 5][rng.below(3) as usize])
             .collect();
         for (id, (&rect, &min)) in (0..).zip(rects.iter().zip(&mins)) {
             let mut watch = Watch::new(rect, Duration::from_millis(100));
@@ -315,6 +317,8 @@ fn attack_a_watch_hears_exactly_the_changes_of_its_own_pixels() {
             assert!(feed.state.set(WatchId(id), Some(watch), now));
         }
         let mut white: Vec<(u32, u32)> = Vec::new();
+        // The white pixels each watch saw when it last counted.
+        let mut seen: Vec<Vec<(u32, u32)>> = vec![Vec::new(); rects.len()];
         for step in 0..60 {
             let mut differing = Vec::new();
             for _ in 0..if step == 0 { 0 } else { rng.below(4) } {
@@ -380,28 +384,21 @@ fn attack_a_watch_hears_exactly_the_changes_of_its_own_pixels() {
                 let (l, t) = (rx.max(0.0), ry.max(0.0));
                 let r = (rx + rw).min(f64::from(width));
                 let b = (ry + rh).min(f64::from(height));
-                let need = f64::from(min);
                 if l >= r || t >= b {
                     continue;
                 }
-                // Each differing pixel in window pixels.
-                let local = differing
-                    .iter()
-                    .map(|&(px, py)| (f64::from(px as i32 - x), f64::from(py as i32 - y)));
-                let hears = if listed {
-                    let overlap = |(px, py): (f64, f64)| {
-                        (r.min(px + 1.0) - l.max(px)).max(0.0)
-                            * (b.min(py + 1.0) - t.max(py)).max(0.0)
-                    };
-                    local.map(overlap).sum::<f64>() >= need
-                } else {
-                    (r - l) * (b - t) >= need
-                        && local.into_iter().any(|(px, py)| {
-                            px >= l.floor() && px < r.ceil() && py >= t.floor() && py < b.ceil()
-                        })
+                // The frame's pixels in the watch's part, rounded out to whole ones.
+                let inside = |&(px, py): &(u32, u32)| {
+                    let (px, py) = (f64::from(px as i32 - x), f64::from(py as i32 - y));
+                    px >= l.floor() && px < r.ceil() && py >= t.floor() && py < b.ceil()
                 };
-                if hears {
+                let before = &mut seen[id as usize];
+                let count = white.iter().filter(|p| !before.contains(p));
+                let count = count.chain(before.iter().filter(|p| !white.contains(p)));
+                let touched = !listed || differing.iter().any(inside);
+                if touched && count.filter(|p| inside(p)).count() >= min as usize {
                     expected.push(id);
+                    before.clone_from(&white);
                 }
             }
             let case = (window, monitor, step, listed, &differing);
@@ -432,26 +429,18 @@ fn attack_a_failing_comparison_at_every_place() {
             let rested = start + Duration::from_millis(30);
             state.poll(rested);
             let mut calls = 0;
-            note_unlisted(&mut state, rested, (120, 80), |_| {
+            note_compared(&mut state, rested, (120, 80), Listed::Everything, |_, _| {
                 let call = calls;
                 calls += 1;
-                // Call 0 is the whole window; call n is watch n - 1.
-                let same = match call {
-                    0 => differing == 0,
-                    n => differing & (1 << (n - 1)) == 0,
-                };
-                (call != fail_at).then_some(same)
+                let differs = differing & (1 << call) != 0;
+                (call != fail_at).then_some(if differs { 100 } else { 0 })
             });
             let heard: Vec<u32> = state.poll(rested).iter().map(|e| e.id.0).collect();
-            let whole_same = differing == 0 && fail_at != 0;
             let expected: Vec<u32> = (0..4)
-                .filter(|&id| !whole_same && (id + 1 >= fail_at || differing & (1 << id) != 0))
+                .filter(|&id| id >= fail_at || differing & (1 << id) != 0)
                 .collect();
             assert_eq!(heard, expected, "{differing:b} fails at {fail_at}");
-            let made = match () {
-                () if fail_at == 0 || whole_same => 1,
-                () => 5.min(fail_at + 1),
-            };
+            let made = 4.min(fail_at + 1);
             assert_eq!(calls, made, "{differing:b} fails at {fail_at}");
             cases += 1;
         }
@@ -459,10 +448,9 @@ fn attack_a_failing_comparison_at_every_place() {
     assert_eq!(cases, 96);
 }
 
-/// Our present hides a change of exactly its rect from the list; the next frame without one
-/// still finds it.
+/// A change listed as exactly the rect of our present is found by its pixels, and only once.
 #[test]
-fn attack_a_change_hidden_by_our_present_is_found_later() {
+fn attack_a_change_listed_like_our_present_is_found_at_once() {
     let mut f = Feed {
         d3d: D3dContext::new().expect("D3D11 device"),
         feed: WatchFeed::default(),
@@ -479,8 +467,8 @@ fn attack_a_change_hidden_by_our_present_is_found_later() {
     }];
     f.feed.presented(f.window, None);
     let none: [u32; 0] = [];
-    assert_eq!(f.note(&[(50, 30)], Some(&glass)), none);
-    assert_eq!(f.note(&[(50, 30)], None), [0, 2]);
+    assert_eq!(f.note(&[(50, 30)], Some(&glass)), [0, 2]);
+    assert_eq!(f.note(&[(50, 30)], None), none);
 }
 
 const BLACK: u32 = 0;
