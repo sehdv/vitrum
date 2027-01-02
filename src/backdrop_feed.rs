@@ -12,7 +12,7 @@ use crate::backdrop_grid::BackdropGrid;
 use crate::calm::{CalmParams, CalmPass};
 use crate::dirty::DEFAULT_BLUR_HALO_PX;
 use crate::grid_reader::GridReader;
-use crate::same_pixels::SamePixels;
+use crate::same_pixels::{Compared, SamePixels, WAIT};
 use crate::sensor::{BackdropEvent, Changed, WatchId, WatchRect, WatchState, changed_px};
 use crate::types::{CaptureError, ScreenRect, TextureRegion, crop_screen_rect_to_texture};
 
@@ -171,6 +171,9 @@ pub(crate) struct WatchFeed {
     // shortcut: a watch without a copy counts the listed area, also the first change after it
     // was set on a still screen; hand the last frame in here when that matters.
     pub(crate) copies: BTreeMap<WatchId, (TextureRegion, SamePixels)>,
+    /// The listed areas of the frames that came while a comparison was open; `None` inside is
+    /// everything.
+    owed: Option<Option<Vec<WatchRect>>>,
 }
 
 /// The device, context and texture of a new frame.
@@ -247,6 +250,7 @@ impl WatchFeed {
         self.paused = false;
         if self.state.is_empty() {
             self.copies.clear();
+            self.owed = None;
             return;
         }
         let moved = self.noted != Some(window);
@@ -255,6 +259,7 @@ impl WatchFeed {
         if moved {
             // A copy from before a move says nothing about this place.
             self.copies.clear();
+            self.owed = None;
             self.state.note(now, size, Changed::Everything);
         }
         let Some((dirty, monitor, frame_size)) = frame else {
@@ -265,7 +270,17 @@ impl WatchFeed {
         if pixels.is_some() {
             presented.clear();
         }
-        let areas = changed_in_window(dirty, window, monitor, &presented);
+        let mut areas = changed_in_window(dirty, window, monitor, &presented);
+        if let Some(owed) = self.owed.take() {
+            areas = owed.zip(areas).map(|(mut owed, areas)| {
+                owed.extend(areas);
+                owed
+            });
+        }
+        if pixels.is_some() && self.is_open() {
+            self.owed = Some(areas);
+            return;
+        }
         let changed = match &areas {
             // Already noted; the watches are only visited for their copies.
             _ if moved => Changed::Areas(&[]),
@@ -277,17 +292,27 @@ impl WatchFeed {
             return;
         };
         let part = |seen| part_behind(window, monitor, frame_size, seen);
-        let copies = &self.copies;
+        let copies = &mut self.copies;
+        // After one late answer the others are asked without waiting, so a tick waits once.
+        let mut wait = WAIT;
         let looked = note_compared(&mut self.state, now, size, changed, |id, seen| {
             // Off the monitor nothing is captured, so nothing differs.
             let Some(region) = part(seen) else {
                 return Some(0);
             };
-            let Some((_, copy)) = copies.get(&id).filter(|(at, _)| *at == region) else {
+            let Some((_, copy)) = copies.get_mut(&id).filter(|(at, _)| *at == region) else {
                 // Nothing to compare with: the listed pixels count, and others are still asked.
                 return Some(changed_px(changed, seen) as u64);
             };
-            copy.differing(context, texture, region)
+            match copy.ask(context, texture, region, wait) {
+                Compared::Count(count) => Some(count),
+                // Nothing counts before the answer.
+                Compared::Open => {
+                    wait = Duration::ZERO;
+                    Some(0)
+                }
+                Compared::Failed => None,
+            }
         });
         self.copies
             .retain(|id, _| looked.iter().any(|(seen, ..)| seen == id));
@@ -323,8 +348,41 @@ impl WatchFeed {
         self.echo = None;
     }
 
+    /// Takes in late answers, also in ticks without a new frame. `true` if the last frame is
+    /// then to be noted, for those that came while a comparison was open.
+    pub(crate) fn answered(&mut self, context: &ID3D11DeviceContext, now: Instant) -> bool {
+        let answers: BTreeMap<_, _> = self
+            .copies
+            .iter_mut()
+            .filter_map(|(id, (_, copy))| match copy.poll(context, now)? {
+                Compared::Count(count) => Some((*id, count as f64)),
+                Compared::Failed => Some((*id, f64::INFINITY)),
+                Compared::Open => None,
+            })
+            .collect();
+        if let (false, Some(window)) = (answers.is_empty(), self.noted) {
+            let size = (window.width(), window.height());
+            let copies = &mut self.copies;
+            self.state.note_by(now, size, |id, min, _| {
+                let px = answers.get(&id).copied().unwrap_or(0.0);
+                if px >= f64::from(min.max(1))
+                    && let Some((_, copy)) = copies.get_mut(&id)
+                {
+                    copy.take_asked();
+                }
+                px
+            });
+        }
+        self.owed.is_some() && !self.is_open()
+    }
+
+    fn is_open(&self) -> bool {
+        self.copies.values().any(|(_, copy)| copy.is_open())
+    }
+
     pub(crate) fn poll(&mut self, now: Instant) -> Vec<BackdropEvent> {
-        if self.paused {
+        // A watch is not still while an answer may yet say that it changed.
+        if self.paused || self.is_open() || self.owed.is_some() {
             return Vec::new();
         }
         self.state.poll(now)
@@ -378,12 +436,12 @@ fn changed_by_pixels(
         return listed;
     };
     let held = kept.of == Some(window);
-    let same = || {
-        let copy = kept.copy.as_ref().filter(|_| held);
-        copy.is_some_and(|copy| copy.same(context, texture, region))
+    let mut differs = || {
+        let copy = kept.copy.as_mut().filter(|_| held);
+        copy.is_none_or(|copy| copy.changed(context, texture, region))
     };
     // Only the filter for our echo drops what this finds without one.
-    let changed = listed || changed_behind(&mut None, dirty, window, monitor, size) && !same();
+    let changed = listed || changed_behind(&mut None, dirty, window, monitor, size) && differs();
     if changed || !held {
         if kept.copy.is_none() {
             kept.copy = SamePixels::new(device).ok();
@@ -394,6 +452,23 @@ fn changed_by_pixels(
         }
     }
     changed
+}
+
+impl Kept {
+    /// Whether a late answer has found a change behind `window`; `pixels` are the last frame's.
+    fn answered(
+        &mut self,
+        now: Instant,
+        window: ScreenRect,
+        monitor: ScreenRect,
+        size: (u32, u32),
+        (_, context, texture): Pixels,
+    ) -> bool {
+        let region = crop_screen_rect_to_texture(window, monitor, size.0, size.1);
+        let copy = self.copy.as_mut().filter(|_| self.of == Some(window));
+        copy.zip(region)
+            .is_some_and(|(copy, region)| copy.answered(context, texture, region, now))
+    }
 }
 
 /// The window's brightness grid: when to read it and what has been read.
@@ -438,6 +513,20 @@ impl GridState {
     ) -> bool {
         let (echo, kept) = (&mut self.echo, &mut self.kept);
         changed_by_pixels(echo, kept, dirty, window, monitor, size, pixels)
+    }
+
+    /// See [`Kept::answered`]. A change makes a request due.
+    pub(crate) fn answered(
+        &mut self,
+        now: Instant,
+        window: ScreenRect,
+        monitor: ScreenRect,
+        size: (u32, u32),
+        pixels: Pixels,
+    ) -> bool {
+        let changed = self.kept.answered(now, window, monitor, size, pixels);
+        self.pending |= changed;
+        changed
     }
 
     /// Takes in one tick and returns `true` if a request is due.
@@ -563,6 +652,18 @@ impl CalmState {
         changed_by_pixels(echo, kept, dirty, window, monitor, size, pixels)
     }
 
+    /// See [`Kept::answered`].
+    pub(crate) fn answered(
+        &mut self,
+        now: Instant,
+        window: ScreenRect,
+        monitor: ScreenRect,
+        size: (u32, u32),
+        pixels: Pixels,
+    ) -> bool {
+        self.kept.answered(now, window, monitor, size, pixels)
+    }
+
     pub(crate) fn presented(&mut self, window: ScreenRect) {
         if self.params.is_on() {
             self.echo = Some(Echo::of(window, None));
@@ -647,3 +748,7 @@ mod selfcheck_watch_listed;
 #[cfg(test)]
 #[path = "tests/selfcheck_watch_count.rs"]
 mod selfcheck_watch_count;
+
+#[cfg(test)]
+#[path = "tests/selfcheck_late_answer.rs"]
+mod selfcheck_late_answer;

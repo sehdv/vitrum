@@ -1,12 +1,14 @@
 //! Tells on the graphics card whether a texture region still has the pixels of the last copy.
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_QUERY_DESC,
     D3D11_QUERY_OCCLUSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, ID3D11Buffer,
-    ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView,
+    ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11Query, ID3D11RenderTargetView,
     ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -37,14 +39,33 @@ float4 ps_same(float4 pos : SV_Position) : SV_Target {
 }
 "#;
 
-/// The longest `same` waits for the graphics card in an app.
+/// The longest a comparison waits for the graphics card in one tick of an app.
 const APP_WAIT: Duration = Duration::from_millis(4);
-/// Tests also run on slow software rendering, where a late answer would count as a change.
-const WAIT: Duration = if cfg!(test) {
+/// Tests also run on slow software rendering, and most of them expect the answer at once.
+pub(crate) const WAIT: Duration = if cfg!(test) {
     Duration::from_millis(250)
 } else {
     APP_WAIT
 };
+/// An answer that has not come after this counts as a change.
+const GIVE_UP: Duration = Duration::from_secs(1);
+
+/// What a comparison has found so far.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Compared {
+    /// How many pixels differ.
+    Count(u64),
+    /// The graphics card has not answered yet.
+    Open,
+    /// An error, a lost device or no answer in [`GIVE_UP`].
+    Failed,
+}
+
+/// A comparison that is still open.
+struct Asked {
+    query: ID3D11Query,
+    since: Instant,
+}
 
 #[cfg(test)]
 #[path = "tests/same_pixels_wait.rs"]
@@ -66,6 +87,14 @@ pub(crate) struct SamePixels {
     ps: ID3D11PixelShader,
     origin: ID3D11Buffer,
     kept: Option<Kept>,
+    asked: Option<Asked>,
+    /// The pixels that the open comparison looks at, which may be the next kept ones.
+    spare: Option<Kept>,
+    /// A frame came while the comparison was open.
+    owed: bool,
+    /// How many of the next looks for an answer find none.
+    #[cfg(test)]
+    pub(crate) late: Cell<u32>,
 }
 
 impl SamePixels {
@@ -76,27 +105,55 @@ impl SamePixels {
             ps: create_pixel_shader(device, SAME_PS_HLSL, "ps_same")?,
             origin: create_constant_buffer::<[u32; 4]>(device)?,
             kept: None,
+            asked: None,
+            spare: None,
+            owed: false,
+            #[cfg(test)]
+            late: Cell::new(0),
         })
     }
 
-    /// Copies `region` of `texture` for later comparisons. On failure nothing is kept.
+    /// Copies `region` of `texture` for later comparisons and drops an open one. On failure
+    /// nothing is kept.
     pub(crate) fn keep(
         &mut self,
         context: &ID3D11DeviceContext,
         texture: &ID3D11Texture2D,
         region: TextureRegion,
     ) {
+        (self.asked, self.owed) = (None, false);
         let old = self.kept.take();
-        let Some((format, r)) = clip(texture, region) else {
-            return;
-        };
+        self.kept = self.copy(context, texture, region, old);
+    }
+
+    /// Like [`Self::keep`] for a frame that was drawn, but an open comparison stays; the frame
+    /// is compared after its answer.
+    pub(crate) fn keep_drawn(
+        &mut self,
+        context: &ID3D11DeviceContext,
+        texture: &ID3D11Texture2D,
+        region: TextureRegion,
+    ) {
+        if self.is_open() {
+            self.owed = true;
+        } else {
+            self.keep(context, texture, region);
+        }
+    }
+
+    /// `region` of `texture` copied, into `old` if that fits.
+    fn copy(
+        &self,
+        context: &ID3D11DeviceContext,
+        texture: &ID3D11Texture2D,
+        region: TextureRegion,
+        old: Option<Kept>,
+    ) -> Option<Kept> {
+        let (format, r) = clip(texture, region)?;
         let size = (r.width, r.height);
-        let Some(kept) = old
+        let kept = old
             .filter(|k| (k.format, k.size) == (format, size))
-            .or_else(|| self.allocate(format, size))
-        else {
-            return;
-        };
+            .or_else(|| self.allocate(format, size))?;
         let source = D3D11_BOX {
             left: r.x,
             top: r.y,
@@ -110,11 +167,121 @@ impl SamePixels {
         unsafe {
             context.CopySubresourceRegion(&kept.texture, 0, 0, 0, 0, texture, 0, Some(&source));
         }
-        self.kept = Some(kept);
+        Some(kept)
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    /// Compares `region` of `texture` with the kept copy, waiting at most `wait`. Without an
+    /// answer by then the comparison stays open for [`Self::poll`].
+    pub(crate) fn ask(
+        &mut self,
+        context: &ID3D11DeviceContext,
+        texture: &ID3D11Texture2D,
+        region: TextureRegion,
+        wait: Duration,
+    ) -> Compared {
+        (self.asked, self.owed) = (None, false);
+        let Some(query) = self.issue(context, texture, region) else {
+            return Compared::Failed;
+        };
+        let answer = if self.held_back() {
+            Compared::Open
+        } else {
+            self.wait_for(context, &query, wait)
+        };
+        if answer == Compared::Open {
+            let old = self.spare.take();
+            self.spare = self.copy(context, texture, region, old);
+            let since = Instant::now();
+            self.asked = Some(Asked { query, since });
+        }
+        answer
+    }
+
+    /// Looks once, without waiting, for the answer of the open comparison; `None` without one
+    /// open.
+    pub(crate) fn poll(&mut self, context: &ID3D11DeviceContext, now: Instant) -> Option<Compared> {
+        let asked = self.asked.as_ref()?;
+        // A test's ticks follow each other at once, so it waits for the answer it did not hold
+        // back.
+        let wait = if cfg!(test) { WAIT } else { Duration::ZERO };
+        let mut answer = if self.held_back() {
+            Compared::Open
+        } else {
+            self.wait_for(context, &asked.query, wait)
+        };
+        if answer == Compared::Open && now.saturating_duration_since(asked.since) >= GIVE_UP {
+            answer = Compared::Failed;
+        }
+        if answer != Compared::Open {
+            self.asked = None;
+        }
+        Some(answer)
+    }
+
+    /// Makes the pixels of the comparison that was open the kept ones.
+    pub(crate) fn take_asked(&mut self) {
+        if self.spare.is_some() {
+            std::mem::swap(&mut self.kept, &mut self.spare);
+        }
+    }
+
+    /// Whether `region` of `texture` differs from the kept copy. While a comparison is open
+    /// nothing does, and the frame is compared after the answer.
+    pub(crate) fn changed(
+        &mut self,
+        context: &ID3D11DeviceContext,
+        texture: &ID3D11Texture2D,
+        region: TextureRegion,
+    ) -> bool {
+        if self.is_open() {
+            self.owed = true;
+            return false;
+        }
+        let answer = self.ask(context, texture, region, WAIT);
+        !matches!(answer, Compared::Count(0) | Compared::Open)
+    }
+
+    /// Whether the answer of the open comparison, or of the one owed after it, has found a
+    /// change. `texture` is the last frame.
+    pub(crate) fn answered(
+        &mut self,
+        context: &ID3D11DeviceContext,
+        texture: &ID3D11Texture2D,
+        region: TextureRegion,
+        now: Instant,
+    ) -> bool {
+        let Some(answer) = self.poll(context, now).filter(|a| *a != Compared::Open) else {
+            return false;
+        };
+        let differs = answer != Compared::Count(0);
+        if differs {
+            self.take_asked();
+        }
+        if !std::mem::take(&mut self.owed) || !self.changed(context, texture, region) {
+            return differs;
+        }
+        self.keep(context, texture, region);
+        true
+    }
+
+    fn held_back(&self) -> bool {
+        #[cfg(test)]
+        {
+            let late = self.late.get();
+            self.late.set(late.saturating_sub(1));
+            late > 0
+        }
+        #[cfg(not(test))]
+        false
     }
 
     /// True only when every pixel of `region` is bit-equal to the kept copy. No answer within
     /// 4 ms and any error give false.
+    #[cfg(test)]
     pub(crate) fn same(
         &self,
         context: &ID3D11DeviceContext,
@@ -124,6 +291,7 @@ impl SamePixels {
         self.same_within(context, texture, region, WAIT)
     }
 
+    #[cfg(test)]
     fn same_within(
         &self,
         context: &ID3D11DeviceContext,
@@ -136,6 +304,7 @@ impl SamePixels {
 
     /// How many pixels of `region` of `texture` differ from the kept copy, which has its size.
     /// `None`: no answer, by an error or a late one.
+    #[cfg(test)]
     pub(crate) fn differing(
         &self,
         context: &ID3D11DeviceContext,
@@ -145,6 +314,7 @@ impl SamePixels {
         self.compare(context, texture, region, WAIT)
     }
 
+    #[cfg(test)]
     fn compare(
         &self,
         context: &ID3D11DeviceContext,
@@ -152,6 +322,20 @@ impl SamePixels {
         region: TextureRegion,
         wait: Duration,
     ) -> Option<u64> {
+        let query = self.issue(context, texture, region)?;
+        match self.wait_for(context, &query, wait) {
+            Compared::Count(count) => Some(count),
+            Compared::Open | Compared::Failed => None,
+        }
+    }
+
+    /// Draws the comparison; the query counts the pixels that differ.
+    fn issue(
+        &self,
+        context: &ID3D11DeviceContext,
+        texture: &ID3D11Texture2D,
+        region: TextureRegion,
+    ) -> Option<ID3D11Query> {
         let kept = self.kept.as_ref()?;
         let (format, r) = clip(texture, region)?;
         if (format, (r.width, r.height)) != (kept.format, kept.size) {
@@ -209,34 +393,47 @@ impl SamePixels {
             context.PSSetShaderResources(0, Some(&[None, None]));
             context.OMSetRenderTargets(None, None);
         }
+        Some(passing)
+    }
+
+    fn wait_for(
+        &self,
+        context: &ID3D11DeviceContext,
+        query: &ID3D11Query,
+        wait: Duration,
+    ) -> Compared {
         let start = Instant::now();
         loop {
-            // A pending query succeeds too (S_FALSE) but leaves this untouched.
-            let mut passed = u64::MAX;
-            // SAFETY: An occlusion query writes one u64, and `passed` is one.
-            let read = unsafe {
-                context.GetData(
-                    &passing,
-                    Some((&raw mut passed).cast()),
-                    size_of::<u64>() as u32,
-                    0,
-                )
-            };
-            if read.is_err() {
-                return None;
+            let answer = self.answer(context, query);
+            if answer != Compared::Open || start.elapsed() >= wait {
+                return answer;
             }
-            match passed {
-                // A removed device may answer with zeros.
-                // SAFETY: Plain status call on a live device.
-                0 => {
-                    return unsafe { self.device.GetDeviceRemovedReason() }
-                        .is_ok()
-                        .then_some(0);
-                }
-                u64::MAX if start.elapsed() < wait => std::thread::yield_now(),
-                u64::MAX => return None,
-                count => return Some(count),
-            }
+            std::thread::yield_now();
+        }
+    }
+
+    /// What `query` says now.
+    fn answer(&self, context: &ID3D11DeviceContext, query: &ID3D11Query) -> Compared {
+        // A pending query succeeds too (S_FALSE) but leaves this untouched.
+        let mut passed = u64::MAX;
+        // SAFETY: An occlusion query writes one u64, and `passed` is one.
+        let read = unsafe {
+            context.GetData(
+                query,
+                Some((&raw mut passed).cast()),
+                size_of::<u64>() as u32,
+                0,
+            )
+        };
+        if read.is_err() {
+            return Compared::Failed;
+        }
+        match passed {
+            // A removed device may answer with zeros.
+            // SAFETY: Plain status call on a live device.
+            0 if unsafe { self.device.GetDeviceRemovedReason() }.is_err() => Compared::Failed,
+            u64::MAX => Compared::Open,
+            count => Compared::Count(count),
         }
     }
 

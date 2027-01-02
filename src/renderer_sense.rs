@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_SAMPLE_DESC};
 
-use super::{Capture, GlassRenderer};
+use super::{Capture, GlassRenderer, behind_window};
 use crate::backdrop_feed::{CalmGpu, CalmState};
 use crate::backdrop_grid::BackdropGrid;
 use crate::calm::CalmParams;
@@ -206,6 +206,34 @@ impl CalmState {
 }
 
 impl GlassRenderer {
+    /// Takes in late answers of the graphics card, also in ticks without a new frame. A change
+    /// found behind the window is drawn in this tick. Returns `true` if the watches are to note
+    /// the last frame.
+    pub(super) fn late_answers(&mut self, window: ScreenRect, now: Instant) -> bool {
+        // Only captured frames are compared.
+        let (Capture::Monitor(_), Some(frame)) = (&self.capture, &self.last_frame) else {
+            return false;
+        };
+        let (device, context) = (self.capture.device(), self.capture.context());
+        let (monitor, size) = (frame.monitor_rect(), (frame.width(), frame.height()));
+        let pixels = (device, context, frame.texture());
+        let behind = behind_window(window, monitor, size);
+        let redraw = self
+            .same_pixels
+            .as_mut()
+            .zip(behind)
+            .is_some_and(|(same, r)| same.answered(context, frame.texture(), r, now));
+        let calm = self.calm.answered(now, window, monitor, size, pixels);
+        if (redraw || calm)
+            && let Some(gpu) = &mut self.calm_gpu
+        {
+            gpu.pass.note_new_backdrop();
+        }
+        self.dirty |= redraw || calm;
+        self.grid.answered(now, window, monitor, size, pixels);
+        self.watches.answered(context, now)
+    }
+
     /// Lets the glass follow its backdrop slowly, or hold it.
     pub fn set_calm(&mut self, calm: CalmParams) {
         if self.calm.set(calm) {

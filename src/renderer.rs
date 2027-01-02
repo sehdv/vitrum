@@ -664,22 +664,24 @@ impl GlassRenderer {
         }
 
         // Before any early return: the watches also work while nothing is drawn.
-        let new_frame = self
-            .last_frame
-            .as_ref()
-            .filter(|_| got_new_frame || got_new_picture);
+        let owed = self.late_answers(win_rect, Instant::now());
+        let frame = self.last_frame.as_ref();
+        let new_frame = frame.filter(|_| got_new_frame || got_new_picture);
         // A still source's pictures are not compared: each new one is a change.
         let pixels = new_frame
             .filter(|_| got_new_frame)
             .map(|f| (self.capture.device(), self.capture.context(), f.texture()));
+        let watched = frame.filter(|_| got_new_frame || got_new_picture || owed);
         self.watches.note_with(
             Instant::now(),
             win_rect,
-            new_frame.map(|f| {
+            watched.map(|f| {
                 let size = (f.width(), f.height());
                 (f.dirty_regions(), f.monitor_rect(), size)
             }),
-            pixels,
+            watched
+                .filter(|_| got_new_frame || owed)
+                .map(|f| (self.capture.device(), self.capture.context(), f.texture())),
         );
 
         let solid = self.solid.rgb.is_some();
@@ -696,8 +698,8 @@ impl GlassRenderer {
                     // Frames without a list, or our present in other pieces, may change nothing.
                     && !(got_new_frame
                         && behind_window(win_rect, monitor, size)
-                            .zip(self.same_pixels.as_ref())
-                            .is_some_and(|(r, s)| s.same(self.capture.context(), f.texture(), r)))
+                            .zip(self.same_pixels.as_mut())
+                            .is_some_and(|(r, s)| !s.changed(self.capture.context(), f.texture(), r)))
             });
         if changed && let Some(calm) = &mut self.calm_gpu {
             calm.pass.note_new_backdrop();
@@ -749,8 +751,8 @@ impl GlassRenderer {
                 frame.monitor_rect(),
                 (frame.width(), frame.height()),
             )
-            && let (Some(same_pixels), Some(region)) = (&self.same_pixels, behind)
-            && same_pixels.same(self.capture.context(), frame.texture(), region)
+            && let (Some(same_pixels), Some(region)) = (&mut self.same_pixels, behind)
+            && !same_pixels.changed(self.capture.context(), frame.texture(), region)
         {
             return Ok(false);
         }
@@ -874,7 +876,7 @@ impl GlassRenderer {
         self.calm.presented(win_rect);
         self.grid.presented(win_rect, present_dirty_rect);
         if let (Some(same_pixels), Some(region)) = (&mut self.same_pixels, behind) {
-            same_pixels.keep(&context, frame.texture(), region);
+            same_pixels.keep_drawn(&context, frame.texture(), region);
         }
 
         self.last_window_rect = Some(win_rect);
